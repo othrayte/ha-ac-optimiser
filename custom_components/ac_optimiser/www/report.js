@@ -86,7 +86,7 @@ class AcOptimiserReport extends HTMLElement {
     this._data = null;
     this._error = null;
     this._entry = 0;
-    this._drift = { outdoor: 10, start: 21, sun: 0 };
+    this._drift = { outdoor: 10, start: 21, sun: SUNNY };
   }
 
   set hass(hass) {
@@ -353,7 +353,7 @@ class AcOptimiserReport extends HTMLElement {
       { z, label: `${z.name} · cool`, v: z.theta.k_cool, sd: z.sd.k_cool },
     ]);
     const lim = Math.max(3, Math.ceil(Math.max(...rows.map((r) => Math.abs(r.v) + 2 * r.sd))));
-    const W = 520, rowH = 34, H = rows.length * rowH + 44, x0 = 150, x1 = 505;
+    const W = 520, rowH = 34, H = rows.length * rowH + 44, x0 = 150, x1 = 465;
     const s = this._svg(card, W, H);
     const X = (v) => x0 + ((v + lim) / (2 * lim)) * (x1 - x0);
     for (let v = -lim; v <= lim; v += 1) {
@@ -368,7 +368,7 @@ class AcOptimiserReport extends HTMLElement {
       el(g, "rect", { x: Math.min(a, bx), y, width: Math.max(1, Math.abs(bx - a)), height: 16, rx: 4, fill: r.z.color, "fill-opacity": r.z.confident ? 1 : 0.5 });
       el(g, "line", { x1: X(r.v - 2 * r.sd), x2: X(r.v + 2 * r.sd), y1: y + 8, y2: y + 8, stroke: "var(--primary-text-color)", "stroke-width": 1.5 });
       tip(g, `${r.label}: ${sign(r.v, 2)} °C/h per kW (±${(2 * r.sd).toFixed(2)})`);
-      el(s, "text", { x: r.v >= 0 ? Math.max(bx, X(r.v + 2 * r.sd)) + 6 : Math.min(bx, X(r.v - 2 * r.sd)) - 6, y: y + 12, "text-anchor": r.v >= 0 ? "start" : "end" }, sign(r.v));
+      el(s, "text", { x: W - 4, y: y + 12, "text-anchor": "end", class: "lbl" }, sign(r.v));
     });
     const says = zones.filter((z) => z.samples > 0).map((z) => `${esc(z.name)} draws about ${f1(z.typical_kw)} kW when running, so a typical run moves it <b>${sign(z.theta.k_heat * z.typical_kw)} °C/h heating</b> or <b>${sign(z.theta.k_cool * z.typical_kw)} °C/h cooling</b>${this._learningTag(z)}`);
     this._says(card, says.join(". ") + ".");
@@ -378,9 +378,9 @@ class AcOptimiserReport extends HTMLElement {
   _cardHead(grid, zones) {
     const card = this._card(grid, { kicker: "5 · Head vs room", title: "How far each head's own reading is from the room", q: "Room temperature minus the head's reading, by what the AC was doing. Big dot = learned offset; small dots = readings, one every 30 min." });
     const states = [["idle", "Idle"], ["cool", "Cooling"], ["heat", "Heating"]];
-    const have = zones.some((z) => Object.values(z.head_samples || {}).some((v) => v.length));
+    const have = zones.some((z) => Object.values(z.head_samples || {}).some((v) => v.length) || Object.values(z.head_count || {}).some((c) => c > 0));
     if (!have) { this._empty(card, "Collecting readings: one every 30 minutes while the head reports a temperature."); return; }
-    const all = zones.flatMap((z) => Object.values(z.head_samples || {}).flat());
+    const all = zones.flatMap((z) => [...Object.values(z.head_samples || {}).flat(), ...Object.entries(z.head_offset || {}).filter(([k]) => (z.head_count || {})[k]).map(([, v]) => v)]);
     const lo = Math.max(-8, Math.floor(Math.min(-2, ...all))), hi = Math.min(4, Math.ceil(Math.max(1, ...all)));
     const W = 520, bandH = 26 * zones.length + 14, H = states.length * bandH + 46, x0 = 80, x1 = 505;
     const s = this._svg(card, W, H);
@@ -443,7 +443,11 @@ class AcOptimiserReport extends HTMLElement {
       const vp = z.fit.reduce((t, r) => t + (r[0] - mp) ** 2, 0), va = z.fit.reduce((t, r) => t + (r[1] - ma) ** 2, 0);
       const cov = z.fit.reduce((t, r) => t + (r[0] - mp) * (r[1] - ma), 0);
       const r2 = vp > 0 && va > 0 ? (cov * cov) / (vp * va) : 0;
-      says.push(`${esc(z.name)}: typical error <b>${z.rmse.toFixed(2)} °C/h</b>, explains <b>${Math.round(r2 * 100)}%</b> of the ups and downs (${n} samples)`);
+      const clipped = z.fit.filter((r) => Math.abs(r[0]) > lim || Math.abs(r[1]) > lim).length;
+      if (clipped) el(s, "text", { x: b.x1, y: b.y0 - 6, "text-anchor": "end" }, `${clipped} beyond ±${lim} drawn on the edge`);
+      says.push(n >= 20
+        ? `${esc(z.name)}: typical error <b>${z.rmse.toFixed(2)} °C/h</b>, explains <b>${Math.round(r2 * 100)}%</b> of the ups and downs (${n} samples)`
+        : `${esc(z.name)}: only ${n} sample${n === 1 ? "" : "s"} so far`);
     });
     this._says(card, says.join("; ") + ". Dots on the dashed line are perfect predictions. The rest is what the model can't see: doors, windows, cooking, showers, people, and clouds its sun estimate misses.");
   }
