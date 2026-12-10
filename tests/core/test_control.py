@@ -143,3 +143,31 @@ def test_setpoints_are_clean_numbers() -> None:
     assert _round_setpoint(20.43, None, 0.1, 7, 35, 0.3) == 20.4
     assert repr(_round_setpoint(20.43, None, 0.1, 7, 35, 0.3)) == "20.4"
     assert _round_setpoint(20.6, None, 1, 18, 30, 0.3) == 21
+
+
+def test_head_rounding_its_setpoint_is_not_a_manual_change() -> None:
+    """Sensibo snaps a request to the new mode's valid list (e.g. 16 -> 18 in cool); that's not someone at the remote."""
+    c = on()
+    want = {"lr": Want("cool", 16, True)}
+    [cmd] = c.plan(T0, want, {"lr": head("heat", 21)}, S)
+    c.sent(T0, cmd, want["lr"])
+    t = T0 + timedelta(minutes=12)
+    assert c.plan(t, want, {"lr": head("cool", 18)}, S) == []  # adopted, and not resent
+    assert c.status(t) == "active"
+    assert c.plan(t + timedelta(minutes=5), want, {"lr": head("cool", 18)}, S) == []
+    # A real change afterwards still counts.
+    t2 = t + timedelta(minutes=10)
+    assert c.plan(t2, want, {"lr": head("cool", 24)}, S) == []
+    assert c.status(t2) == "paused"
+    # A different request is sent as normal.
+    c.resume(t2)
+    [cmd] = c.plan(t2, {"lr": Want("cool", 22, True)}, {"lr": head("cool", 18)}, S)
+    assert cmd.setpoint == 22
+
+
+def test_turning_off_is_never_rate_limited() -> None:
+    c = on()
+    c.sent_at["lr"] = [T0 - timedelta(minutes=i) for i in range(S.max_per_hour)]
+    [cmd] = c.plan(T0, {"lr": Want("off", None, True)}, {"lr": head("cool", 22)}, S)
+    assert cmd.mode == "off"
+    assert c.plan(T0, {"lr": Want("heat", 22, True)}, {"lr": head("cool", 22)}, S) == []

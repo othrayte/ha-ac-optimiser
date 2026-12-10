@@ -57,11 +57,11 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
 
 **What it sends:**
 - Only what differs from what the head is already doing. The mode goes first, then the temperature, as two calls. For dry, only the mode is sent.
-- At most 6 commands per head per hour, whatever happens.
+- At most 6 commands per head per hour, whatever happens. Turning a head off is never blocked by this cap.
 - Nothing for a head whose room temperature is unavailable, or that is itself unavailable. The head is left as it is.
 - After sending, it waits up to 10 minutes for the head to report the change before sending again (cloud-controlled heads report back slowly).
 
-**Manual changes.** If a head's mode or setpoint changes to something the optimiser didn't ask for (the remote, the app, or another automation), control **pauses for the whole system** for 2 hours (option *Pause after someone changes a head by hand*), then takes over again. The heads share an outdoor unit, so it doesn't keep running the other one. Press **Resume control** to end the pause early.
+**Manual changes.** If a head's mode or setpoint changes to something the optimiser didn't ask for (the remote, the app, or another automation), control **pauses for the whole system** for 2 hours (option *Pause after someone changes a head by hand*), then takes over again. The heads share an outdoor unit, so it doesn't keep running the other one. Press **Resume control** to end the pause early. A head snapping a setpoint to its own allowed values for the new mode (Sensibo rounds up) doesn't count as a manual change.
 
 **Turning it off** stops commands immediately and leaves the heads exactly as they are. The switch keeps its state across restarts and reloads.
 
