@@ -33,13 +33,93 @@ On the "AC Optimiser" device:
 
 Every 5-minute cycle is also appended to `<config>/ac_optimiser/samples-YYYY-MM.csv`, which HA backups include. The recorder keeps only about 10 days, so this is the long-term training and backtest record. Learned parameters are kept in `.storage/ac_optimiser.models`, keyed by climate entity, so they survive removing and re-adding the integration.
 
-## Install (HACS)
+## Install
 
-1. HACS → ⋮ → Custom repositories → add this repo as an *Integration*.
-2. Install **AC Optimiser** and restart Home Assistant.
-3. Settings → Devices & services → Add integration → AC Optimiser. Pick the shared entities, then add one zone per head.
+**Home Assistant 2026.11+ (built-in Marketplace)**
+1. Go to Settings → Marketplace → **Add from link**.
+2. Enter `https://github.com/othrayte/ha-ac-optimiser`.
+3. Install it and restart Home Assistant.
 
-`tools/replay.example.json` shows the shape of the replay config; copy it to `data/replay.local.json` (gitignored) with your own entity ids.
+The icon shows once the integration is installed.
+
+**HACS (older Home Assistant)**
+1. Go to HACS → ⋮ → Custom repositories, and add this repo as an *Integration*.
+2. Install it and restart Home Assistant.
+
+**Then:** Settings → Devices & services → Add integration → **AC Optimiser**. Setup has two kinds of screen:
+- **Shared inputs**, asked once.
+- **One zone per AC head.** Tick *Add another zone after this one* until every head is added.
+
+Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it only makes the proposals or the learning worse. To change entities later, remove the integration and add it again. Learned models are kept per climate entity, so nothing is lost.
+
+## Setting it up: what to pick
+
+### Before you start
+
+- **One schedule helper per zone.** Go to Settings → Devices & services → Helpers → Create helper → Schedule. For each time block, add this as the block's additional data:
+  ```yaml
+  min: 19
+  max: 23
+  ```
+  The room is kept inside this band while someone is home.
+  - Use a wide band (e.g. `min: 16, max: 26`) for times you don't care about, such as overnight in rooms nobody uses.
+  - Use a narrow band (e.g. `min: 23, max: 24`) for a warm wake-up. It pre-heats ahead of time to meet it.
+  - You can also add `target: 21` to say where in the band you'd like to be. It is used for display, for nudges, and with the *home tolerance* option.
+- **A room temperature sensor in each zone**, away from the head's airflow. The head's own reading isn't the room, which is the whole point.
+- **A power meter on the AC circuit, strongly recommended.** Without one it can't tell how hard the AC is working, which limits what it can learn (see below).
+
+### Shared inputs
+
+| Field | Pick | What it's used for | If you leave it empty |
+| --- | --- | --- | --- |
+| **Weather entity** *(required)* | A weather entity with an **hourly** forecast that includes **cloud coverage**, such as Met.no (`weather.home` from the Meteorologisk institutt integration). Avoid daily-only entities. | The hourly forecast (temperature, cloud) for pre-cooling or pre-heating on free energy and for 3-hour drift predictions. Cloud cover estimates how much sun is hitting the house. It is also the fallback for the current outdoor temperature. | Required. Without cloud cover, the sun estimate assumes 50% cloud. |
+| **Outdoor temperature sensor** | Your best measured outdoor temperature: a local weather station, a sensor in shade, or a nearby official observation such as a BOM station sensor. | The current outdoor temperature, overriding the weather entity's. This is the key input to the learned model. | The weather entity's current temperature is used. |
+| **Presence entities** *(required)* | Everyone who counts as "someone's home": `person.*`, a `zone` (home if it has anyone in it), or a `binary_sensor`/`input_boolean` that is `on` when occupied. | Home vs away. Away widens every band by *away widen* (default 3° each side). | Required. |
+| **"Arriving soon" entity** | A `timer`, `binary_sensor` or `input_boolean` that your own automations turn on (or start) when someone is heading home, e.g. a timer started when you leave work. | While it's active the full home band applies even though nobody is home yet, so the house is ready when you arrive. Keep the triggers in your own automations. | No early pre-conditioning; the house recovers after you arrive. |
+| **Grid power sensor** | Whole-house grid import/export power, in W or kW. | Tells it whether the next kWh would be imported, exported or covered by the battery. This decides its price. | Every kWh is assumed to cost the import price. |
+| **Grid sensor is positive when exporting** | Tick this only if your meter reads **positive while exporting**. Most read positive when importing. | Fixes the sign. | — |
+| **Solar (PV) power sensor** | Inverter PV output. | Logged only, for future use. PV output is deliberately *not* used to measure sunshine: when a full battery curtails solar, the PV figure drops even though the sun is still out. | Nothing changes. |
+| **Battery state of charge** | Battery SoC in %. | Curtailment detection. A full battery (≥ 98%), a feed-in price at or below zero, and the grid near zero together mean solar is being thrown away, so the AC is free. | It can't recognise curtailment, but it still notices negative feed-in while exporting. |
+| **Battery charging power** / **discharging power** | Two sensors, both positive, in W or kW. If your system has a single signed sensor, use template sensors to split it. | When the grid is near zero, tells it whether solar is charging the battery or the battery is supplying the house. Either way the AC is using stored energy, valued at the best upcoming feed-in price. | That situation is treated as importing. |
+| **AC power sensor** | Power of the whole split system, outdoor unit included, e.g. a clamp meter on the AC circuit. | How hard the AC is working, which drives most of the learning: the heating/cooling effect in the thermal model, whether a head is actually running (for the setpoint correction), and the expected heating rate (for pre-heat timing). | The thermal model only learns while all heads are off. The setpoint correction never learns. Pre-heat timing uses a default rate. |
+| **Import (general) price** | Your current import price in $/kWh, e.g. Amber's *General Price*. | The price of a kWh when importing. | Shown as unknown. |
+| **Feed-in price** | Your current feed-in price in $/kWh, **positive when you are paid**, e.g. Amber's *Feed In Price*. | What exporting a kWh earns instead. A price at or below zero means energy is free to use. | It can't recognise free energy from prices. |
+| **Feed-in price forecast** | A sensor with a `forecasts` attribute listing `start_time` and `per_kwh`, e.g. Amber's *Feed In Forecast*. | Values stored battery energy at the best feed-in price in the next 12 h, less 10% round-trip losses. | A flat 15c/kWh is assumed. |
+
+### Each zone (one per AC head)
+
+| Field | Pick | Notes |
+| --- | --- | --- |
+| **Zone name** | A short room name, e.g. *Living Room*. | Becomes the zone id (`living_room`) used in entity names and in the `ac_optimiser.nudge` action. |
+| **AC head** *(required)* | The `climate` entity for this head. | Each head can be in only one zone. |
+| **Room temperature sensor** *(required)* | A sensor **in the room**, not the head's own reading. | The control temperature. If it goes unavailable, the zone is skipped. A head-reading fallback is only used once it has proven accurate, and it rarely does. |
+| **Room humidity sensor** | Humidity sensor in the room. | Needed for auto-dry (dries above *dry on*, stops at *dry off*, only when someone is home). |
+| **Comfort schedule** | The schedule helper for this room (see *Before you start*). | Without one, the default band from the options is used all day. |
+| **Priority weight** | 1.0 by default. Raise it for the room that should win, e.g. 1.5 for a bedroom. | When one room needs heat and another needs cooling, the outdoor unit can only do one. Each room's need is multiplied by its weight, and the bigger total wins. |
+
+### Options (the integration's **Configure** button, any time)
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| Preferred temperature | 21° | Where you'd like to be inside a band when the schedule block has no `target`. Clamped into the band. |
+| Band low / high when no schedule block applies | 18° / 26° | Used for zones without a schedule, or for gaps between blocks. |
+| Widen the band when away | 3° | Added to each side of the band while nobody is home. Never goes beyond 12–32°. |
+| Home tolerance | 0 (off) | 0 uses the schedule band as is. Set e.g. 1° to hold *preferred ± 1°* inside the schedule band while home. That is tighter comfort, but it also overrides wide overnight blocks. |
+| Recover | 1° | After a room leaves its band, heat or cool this far back inside before stopping (capped at half the band width). Bigger means fewer, longer runs. |
+| Dry on / off | 65% / 58% | Humidity hysteresis for auto-dry. |
+| Soak shift | 1.5° | On free energy, how much further toward the cool (or warm) side of the band to pre-condition. |
+| Nudge duration | 3 h | Default length of the warmer/cooler buttons and of the nudge action when no duration is given. |
+| AC standby power | 60 W | Below this the compressor counts as off. Set it a little above what your AC meter reads when every head is off. |
+
+### After setup
+
+- Watch `sensor.ac_optimiser_decision`. Its attributes show each zone's plan, the reasons, and whether the proposal matches what the AC is actually doing.
+- The thermal model needs about 3 days of data before its predictions are trusted. Until then, *in 3 h without AC* shows `confident: false` and hold-off is disabled.
+- The setpoint correction learns only while a head holds a fixed setpoint for 45+ minutes with the compressor running. If your current automations keep changing setpoints, it learns slowly.
+
+## Offline replay / backtest
+
+`tools/replay.example.json` shows the shape of the replay config. Copy it to `data/replay.local.json` (gitignored) and fill in your own entity ids and location.
 
 ## Offline replay / backtest
 
