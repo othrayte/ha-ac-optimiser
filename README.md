@@ -28,8 +28,52 @@ On the "AC Optimiser" device:
   - `…_comfort_target`: band, nudges and next schedule change
   - `…_in_3_h_without_ac`: learned drift prediction, model parameters and fit
   - `…_head_bias` (diagnostic): learned setpoint bias and head-sensor lag/offset
+  - `…_band_low` / `…_band_high`: the current comfort band, as lines for graphs
+  - `…_optimiser_twin_temperature`: the simulated room under the optimiser's control (see *Potential savings*)
+  - Learned data (diagnostic, recorded so it can be graphed):
+    - `…_heat_loss_time_constant` (h)
+    - `…_sun_gain` (°C/h)
+    - `…_heating_effect` / `…_cooling_effect` (°C/h per kW)
+    - `…_model_error` (°C/h)
+    - `…_1_h_prediction_error` (°C, checked against what really happened while the AC was off)
+    - `…_heat_setpoint_bias` / `…_cool_setpoint_bias` (°C)
+- `sensor.ac_optimiser_potential_energy_savings` (kWh) and `sensor.ac_optimiser_potential_cost_savings` (currency): see below.
+- `sensor.ac_optimiser_optimiser_twin_ac_power` (kW): what the optimiser's twin would be drawing right now.
 - Buttons: `<zone> warmer`, `<zone> cooler`, `<zone> clear nudges`, `Clear all nudges`.
 - `switch.ac_optimiser_active_control`: reserved for v0.2.
+
+## Potential savings (shadow mode)
+
+While the optimiser only observes, nothing has actually been saved. These sensors therefore show **potential** savings: what would change if the optimiser were in control.
+
+- **How it's estimated.** A *digital twin* of each room runs the optimiser's own decisions on simulated room temperatures, moved by the learned thermal model with the real weather. Its AC power comes from the same model (the power needed to cancel the room's heat gain or loss, plus recovery toward the target).
+  - The twin's energy and cost are compared with what your AC actually used.
+  - Both sides are priced at the same marginal price each 5 minutes. Soaking up curtailed solar therefore costs energy but no money.
+- **Comfort is part of the comparison.** The attributes also give each side's *degree-hours outside the comfort band*. A negative saving alongside much better comfort means your current setup is cheaper because it lets rooms drift outside your schedule.
+- **Limits:**
+  - It only runs once each room's thermal model is confident, which takes about 3 days of data.
+  - The twin is re-synced to the real rooms at midnight, so model error can't build up for more than a day.
+  - It is an estimate. It is as good as the learned model, and the *1 h prediction error* sensor shows how good that is.
+
+The attributes break the estimate down for today, the last 7 and 30 days, and in total.
+
+When active control arrives, real savings will be measured against a baseline, under separate *saved* sensors.
+
+## Graphs (ready-made dashboard)
+
+1. Go to Developer tools → Actions, run **AC Optimiser: Get dashboard YAML** (`ac_optimiser.get_dashboard`), and copy the `yaml` value from the response.
+2. Go to Settings → Dashboards → Add dashboard → *New dashboard from scratch*, open it, then ⋮ → Edit dashboard → ⋮ → Raw configuration editor. Paste and save.
+
+It uses only built-in cards and your actual entity ids:
+- **Overview:**
+  - the decision and potential savings;
+  - nudge buttons;
+  - per room: the room temperature, the optimiser twin's temperature, the band lines and the proposed setpoint (48 h);
+  - humidity;
+  - what the heads did vs the proposed mode;
+  - actual vs twin AC power alongside the marginal price;
+  - potential savings per day.
+- **Learning:** daily means of every learned parameter over 60 days, so you can watch the model settle.
 
 Every 5-minute cycle is also appended to `<config>/ac_optimiser/samples-YYYY-MM.csv`, which HA backups include. The recorder keeps only about 10 days, so this is the long-term training and backtest record. Learned parameters are kept in `.storage/ac_optimiser.models`, keyed by climate entity, so they survive removing and re-adding the integration.
 

@@ -5,19 +5,27 @@ observe (learn) -> comfort bands -> energy context -> decide -> sample row
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .comfort import ComfortSettings, Nudge, active_nudges, comfort_band, next_schedule_change, prune_nudges
 from .decision import Decision, DecisionSettings, DecisionState, decide
-from .energy import EnergySettings, classify
+from .energy import EnergyContext, EnergySettings, classify
 from .heads import LagModel, SetpointLearner
+from .savings import SavingsTracker
 from .solar import solar_proxy
 from .thermal import Observation, ThermalLearner, ThermalModel
 from .types import ComfortBand, Snapshot, WeatherPoint, ZoneReading
 
 ACTIVE_MODES = ("heat", "cool", "dry")
+PREDICTION_HORIZON = timedelta(hours=1)
+RECOVERY_RATE_CAP = 3.0  # °C/h
+MIN_RUNNING_KW = 0.1  # a running head never draws less than this (fan + minimum compressor)
+DRY_MIN_KW = 0.3
+MAX_HEAD_KW_FACTOR = 2.5
+MAX_TWIN_STEP = timedelta(minutes=15)
+PREDICTION_KEEP = 96  # resolved 1 h predictions kept per zone for the rolling error
 AMBIGUOUS_MODES = ("heat_cool", "auto", "fan_only")
 
 
@@ -57,6 +65,53 @@ class ZoneModels:
         )
 
 
+class PredictionCheck:
+    """Checks the thermal model's 1 h AC-off prediction against what actually happened."""
+
+    def __init__(self) -> None:
+        self.pending: list[tuple[datetime, float, bool]] = []  # (due, predicted, ac_ran_meanwhile)
+        self.errors: list[float] = []  # actual - predicted, most recent last
+
+    def note_ac(self, ran: bool) -> None:
+        if ran:
+            self.pending = [(due, pred, True) for due, pred, _ in self.pending]
+
+    def add(self, due: datetime, predicted: float) -> None:
+        self.pending.append((due, predicted, False))
+
+    def resolve(self, now: datetime, actual: float | None) -> None:
+        keep = []
+        for due, pred, ran in self.pending:
+            if due > now:
+                keep.append((due, pred, ran))
+            elif not ran and actual is not None and now - due < timedelta(minutes=15):
+                self.errors = (self.errors + [actual - pred])[-PREDICTION_KEEP:]
+        self.pending = keep
+
+    @property
+    def mae(self) -> float | None:
+        return sum(abs(e) for e in self.errors) / len(self.errors) if self.errors else None
+
+    @property
+    def bias(self) -> float | None:
+        return sum(self.errors) / len(self.errors) if self.errors else None
+
+
+class Twin:
+    """Simulated rooms under the optimiser's own control (for the savings estimate)."""
+
+    def __init__(self) -> None:
+        self.temps: dict[str, float] = {}
+        self.kw: dict[str, float] = {}
+        self.modes: dict[str, str] = {}
+        self.state = DecisionState()
+        self.day: date | None = None
+        self.last: datetime | None = None
+
+    def reset(self) -> None:
+        self.__init__()
+
+
 @dataclass
 class CycleResult:
     decision: Decision
@@ -74,6 +129,9 @@ class Engine:
         self.models: dict[str, ZoneModels] = {z: ZoneModels() for z in zone_ids}
         self.state = DecisionState()
         self.nudges: list[Nudge] = []
+        self.savings = SavingsTracker()
+        self.twin = Twin()
+        self.predictions: dict[str, PredictionCheck] = {z: PredictionCheck() for z in zone_ids}
 
     # -- persistence ---------------------------------------------------------
     def models_dict(self) -> dict[str, Any]:
@@ -85,10 +143,19 @@ class Engine:
                 self.models[z] = ZoneModels.from_dict(data[z])
 
     def state_dict(self) -> dict[str, Any]:
-        return {"decision": self.state.as_dict(), "nudges": [n.to_dict() for n in self.nudges]}
+        return {
+            "decision": self.state.as_dict(),
+            "nudges": [n.to_dict() for n in self.nudges],
+            "savings": self.savings.as_dict(),
+            "prediction_errors": {z: p.errors for z, p in self.predictions.items()},
+        }
 
     def load_state(self, data: dict[str, Any]) -> None:
         self.state = DecisionState.from_dict(data.get("decision"))
+        self.savings = SavingsTracker.from_dict(data.get("savings"))
+        for z, errs in (data.get("prediction_errors") or {}).items():
+            if z in self.predictions:
+                self.predictions[z].errors = [float(e) for e in errs][-PREDICTION_KEEP:]
         self.nudges = []
         for n in data.get("nudges", []):
             try:
@@ -151,6 +218,11 @@ class Engine:
                     return v
             return traj[-1][1] if traj else None
 
+        future = self._future_bands(snap, schedules, bands)
+        home = {
+            z.zone_id: comfort_band(z.zone_id, schedules.get(z.zone_id), now, s.comfort, occupied=True, arriving=False, nudges=self.nudges)[0]
+            for z in snap.zones
+        }
         decision = decide(
             snap,
             bands,
@@ -160,19 +232,148 @@ class Engine:
             s.decision,
             temp_override=fallback,
             drift=drift_fn,
-            future_bands=self._future_bands(snap, schedules, bands),
+            future_bands=future,
             ac_rate=lambda zid, direction, temp: self.ac_rate(zid, direction, temp, snap, sun),
-            home_bands={
-                z.zone_id: comfort_band(
-                    z.zone_id, schedules.get(z.zone_id), now, s.comfort, occupied=True, arriving=False, nudges=self.nudges
-                )[0]
-                for z in snap.zones
-            },
+            home_bands=home,
         )
         drift = {z.zone_id: drift_cache.get(z.zone_id) or self.predict_drift(snap, z.zone_id, sun_now=sun) for z in snap.zones}
         next_change = {z: next_schedule_change(schedules.get(z), now) for z in self.zone_ids}
+        self._account(snap, decision, drift, sun, bands, energy, future, home)
         sample = self._sample(snap, sun, cloud_now, decision, bands)
         return CycleResult(decision, bands, drift, learned, sample, next_change)
+
+    def proposed_kw(self, snap: Snapshot, decision: Decision, sun: float) -> dict[str, float]:
+        """Electrical kW the proposal would draw, from the learned thermal model.
+
+        For each head the proposal runs: the power that cancels the room's passive
+        gain/loss plus a recovery toward the target over about an hour, divided by the
+        learned heating/cooling effect per kW. Falls back to half the head's typical
+        running power until the model is confident.
+        """
+        temps = {z.zone_id: z.room_temp for z in snap.zones}
+        out: dict[str, float] = {}
+        for z in snap.zones:
+            plan = decision.zones[z.zone_id]
+            out[z.zone_id] = 0.0
+            if plan.hvac_mode == "off":
+                continue
+            models = self.models[z.zone_id]
+            model = models.thermal.model
+            t = plan.temp
+            if not model.confident or t is None or snap.outdoor_temp is None:
+                out[z.zone_id] = 0.5 * models.typical_kw
+                continue
+            k_out, k_sun, k_zone, k_heat, k_cool, bias = model.theta
+            others = [v for zid, v in temps.items() if zid != z.zone_id and v is not None]
+            other = sum(others) / len(others) if others else t
+            passive = k_out * (snap.outdoor_temp - t) + k_sun * sun + k_zone * (other - t) + bias
+            desired = max(-RECOVERY_RATE_CAP, min(RECOVERY_RATE_CAP, plan.target - t))  # °C/h, reach target in ~1 h
+            if plan.hvac_mode == "heat":
+                kw = (desired - passive) / max(k_heat, 0.2)
+            else:  # cool and dry
+                kw = (passive - min(desired, 0.0 if plan.hvac_mode == "dry" else desired)) / max(-k_cool, 0.2)
+            kw = max(MIN_RUNNING_KW, min(MAX_HEAD_KW_FACTOR * models.typical_kw, kw))
+            if plan.hvac_mode == "dry":
+                kw = max(kw, DRY_MIN_KW)
+            out[z.zone_id] = kw
+        return out
+
+    def _account(
+        self,
+        snap: Snapshot,
+        decision: Decision,
+        drift: dict[str, list[tuple[datetime, float]]],
+        sun: float,
+        bands: dict[str, tuple[ComfortBand, bool]],
+        energy: EnergyContext,
+        future: dict[str, list[tuple[datetime, ComfortBand]]],
+        home: dict[str, ComfortBand],
+    ) -> None:
+        """Savings estimate (via the digital twin) and the 1 h prediction check."""
+        kw = self._running_kw(snap)
+        twin_kw = self._twin_step(snap, sun, bands, energy, future, home)
+        if twin_kw is None or kw is None:
+            self.savings.step(snap.time, None, 0.0, None)  # not estimating right now; just move the clock
+        else:
+            actual_out = _outside_band({z.zone_id: z.room_temp for z in snap.zones}, bands)
+            twin_out = _outside_band(self.twin.temps, bands)
+            self.savings.step(snap.time, kw, sum(twin_kw.values()), energy.marginal_price, actual_out, twin_out)
+
+        # Without an AC meter, fall back to "any head in an active mode".
+        ac_ran = kw > 0.05 if kw is not None else any((z.head.hvac_mode or "off") in ACTIVE_MODES for z in snap.zones)
+        for z in snap.zones:
+            check = self.predictions[z.zone_id]
+            check.note_ac(ac_ran)
+            check.resolve(snap.time, z.room_temp)
+            traj = drift.get(z.zone_id) or []
+            if self.models[z.zone_id].thermal.model.confident and traj:
+                due = snap.time + PREDICTION_HORIZON
+                value = next((v for t, v in traj if t >= due), None)
+                if value is not None:
+                    check.add(due, value)
+
+    def _twin_step(
+        self,
+        snap: Snapshot,
+        sun: float,
+        bands: dict[str, tuple[ComfortBand, bool]],
+        energy: EnergyContext,
+        future: dict[str, list[tuple[datetime, ComfortBand]]],
+        home: dict[str, ComfortBand],
+    ) -> dict[str, float] | None:
+        """Advance the digital twin: each room as it would be if the optimiser had been in control.
+
+        The twin runs the same decision logic on its own simulated room temperatures, moved by the
+        learned thermal model with the power its own decisions imply. It is re-synced to the real
+        rooms at local midnight (and whenever it can't run) so model error can't accumulate for long.
+        Returns the twin's per-head electrical kW, or None when it can't estimate.
+        """
+        twin = self.twin
+        now = snap.time
+        if snap.outdoor_temp is None or any(
+            z.room_temp is None or not self.models[z.zone_id].thermal.model.confident for z in snap.zones
+        ):
+            twin.reset()
+            return None
+        if twin.day != now.date() or set(twin.temps) != {z.zone_id for z in snap.zones}:
+            twin.temps = {z.zone_id: z.room_temp for z in snap.zones}
+            twin.day = now.date()
+            twin.last = now
+        # Advance from the previous update using the power decided then.
+        if twin.last is not None and twin.kw:
+            dt = now - twin.last
+            if timedelta(0) < dt <= MAX_TWIN_STEP:
+                hours = dt.total_seconds() / 3600
+                temps = dict(twin.temps)
+                for zid, t in temps.items():
+                    model = self.models[zid].thermal.model
+                    others = [v for k, v in temps.items() if k != zid]
+                    other = sum(others) / len(others) if others else t
+                    kw = twin.kw.get(zid, 0.0)
+                    mode = twin.modes.get(zid, "off")
+                    heat_kw = kw if mode == "heat" else 0.0
+                    cool_kw = kw if mode in ("cool", "dry") else 0.0
+                    rate = model.predict_rate([snap.outdoor_temp - t, sun, other - t, heat_kw, cool_kw, 1.0])
+                    twin.temps[zid] = t + rate * hours
+        twin.last = now
+        twin_snap = replace(
+            snap,
+            zones=[replace(z, room_temp=round(twin.temps[z.zone_id], 3)) for z in snap.zones],
+        )
+        twin_decision = decide(
+            twin_snap,
+            bands,
+            energy,
+            {z: m.setpoint for z, m in self.models.items()},
+            twin.state,
+            self.settings.decision,
+            future_bands=future,
+            ac_rate=lambda zid, direction, temp: self.ac_rate(zid, direction, temp, twin_snap, sun),
+            home_bands=home,
+        )
+        twin.kw = self.proposed_kw(twin_snap, twin_decision, sun)
+        twin.modes = {z: p.hvac_mode for z, p in twin_decision.zones.items()}
+        return twin.kw
 
     def _future_bands(
         self, snap: Snapshot, schedules: dict[str, dict[str, Any] | None], current: dict[str, tuple[ComfortBand, bool]]
@@ -350,3 +551,14 @@ def _interp_weather(forecast: list[WeatherPoint], when: datetime, fallback: floa
             return a.temperature + f * (b.temperature - a.temperature), cloud
     last = forecast[-1]
     return last.temperature, last.cloud_coverage
+
+
+def _outside_band(temps: dict[str, float | None], bands: dict[str, tuple[ComfortBand, bool]]) -> float:
+    """Sum over zones of how far (°C) each room is outside its band right now."""
+    total = 0.0
+    for zid, t in temps.items():
+        if t is None or zid not in bands:
+            continue
+        band = bands[zid][0]
+        total += max(0.0, band.low - t) + max(0.0, t - band.high)
+    return total

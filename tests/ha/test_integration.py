@@ -322,3 +322,34 @@ async def test_zone_form_suggests_head_sensors_and_schedule_by_area(hass: HomeAs
     second = suggested(result)
     assert second == {"climate": cl_s, "name": "Study", "room_temp": t_s, "room_humidity": h_s}
     assert study.id and nursery.id
+
+
+async def test_learning_and_savings_sensors_and_dashboard(hass: HomeAssistant, world) -> None:
+    await _setup(hass)
+    for eid in (
+        "sensor.ac_optimiser_potential_energy_savings",
+        "sensor.ac_optimiser_potential_cost_savings",
+        "sensor.ac_optimiser_optimiser_twin_ac_power",
+        "sensor.ac_optimiser_living_room_band_low",
+        "sensor.ac_optimiser_living_room_band_high",
+        "sensor.ac_optimiser_living_room_heat_loss_time_constant",
+        "sensor.ac_optimiser_bedroom_heating_effect",
+        "sensor.ac_optimiser_bedroom_cooling_effect",
+        "sensor.ac_optimiser_bedroom_model_error",
+        "sensor.ac_optimiser_bedroom_1_h_prediction_error",
+        "sensor.ac_optimiser_bedroom_heat_setpoint_bias",
+        "sensor.ac_optimiser_bedroom_optimiser_twin_temperature",
+    ):
+        assert hass.states.get(eid) is not None, eid
+    assert hass.states.get("sensor.ac_optimiser_living_room_band_low").state == "19.0"
+    savings = hass.states.get("sensor.ac_optimiser_potential_energy_savings")
+    assert savings.attributes["basis"].startswith("shadow estimate")
+    assert "last_7_days" in savings.attributes
+
+    resp = await hass.services.async_call(DOMAIN, "get_dashboard", {}, blocking=True, return_response=True)
+    assert "sensor.ac_optimiser_living_room_band_low" in resp["yaml"]
+    assert "sensor.lr_temp" in resp["yaml"]
+    views = resp["dashboard"]["views"]
+    assert [v["title"] for v in views] == ["Overview", "Learning"]
+    all_entities = str(resp["dashboard"])
+    assert "None" not in all_entities

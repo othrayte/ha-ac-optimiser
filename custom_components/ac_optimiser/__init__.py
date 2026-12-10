@@ -8,7 +8,7 @@ from __future__ import annotations
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -66,7 +66,27 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             coord.clear_nudges(zone)
             await coord.async_refresh()
 
+    async def get_dashboard(call: ServiceCall) -> ServiceResponse:
+        from homeassistant.util.yaml import dump  # noqa: PLC0415
+
+        from .dashboard import build_dashboard  # noqa: PLC0415
+
+        coords = _coordinators(hass)
+        wanted = call.data.get("config_entry_id")
+        coord = next((c for c in coords if wanted in (None, c.config_entry.entry_id)), None)
+        if coord is None:
+            raise ServiceValidationError("No loaded AC Optimiser entry found")
+        config = build_dashboard(hass, coord)
+        return {"yaml": dump(config), "dashboard": config}
+
     hass.services.async_register(DOMAIN, SERVICE_NUDGE, nudge, schema=NUDGE_SCHEMA)
+    hass.services.async_register(
+        DOMAIN,
+        "get_dashboard",
+        get_dashboard,
+        schema=vol.Schema({vol.Optional("config_entry_id"): cv.string}),
+        supports_response=SupportsResponse.ONLY,
+    )
     hass.services.async_register(DOMAIN, SERVICE_CLEAR_NUDGES, clear, schema=CLEAR_SCHEMA)
     return True
 

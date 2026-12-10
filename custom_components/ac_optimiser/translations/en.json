@@ -66,25 +66,94 @@
   },
   "entity": {
     "sensor": {
-      "decision": { "name": "Decision" },
+      "decision": {
+        "name": "Decision"
+      },
       "mode": {
         "name": "Proposed mode",
-        "state": { "off": "Off", "heat": "Heat", "cool": "Cool", "dry": "Dry" }
+        "state": {
+          "off": "Off",
+          "heat": "Heat",
+          "cool": "Cool",
+          "dry": "Dry"
+        }
       },
-      "marginal_price": { "name": "Marginal energy price" },
-      "proposed_setpoint": { "name": "{zone} proposed setpoint" },
-      "comfort_target": { "name": "{zone} comfort target" },
-      "drift_3h": { "name": "{zone} in 3 h without AC" },
-      "head_bias": { "name": "{zone} head bias" }
+      "marginal_price": {
+        "name": "Marginal energy price"
+      },
+      "proposed_setpoint": {
+        "name": "{zone} proposed setpoint"
+      },
+      "comfort_target": {
+        "name": "{zone} comfort target"
+      },
+      "drift_3h": {
+        "name": "{zone} in 3 h without AC"
+      },
+      "head_bias": {
+        "name": "{zone} head bias"
+      },
+      "potential_energy_savings": {
+        "name": "Potential energy savings"
+      },
+      "potential_cost_savings": {
+        "name": "Potential cost savings"
+      },
+      "twin_ac_power": {
+        "name": "Optimiser twin AC power"
+      },
+      "band_low": {
+        "name": "{zone} band low"
+      },
+      "band_high": {
+        "name": "{zone} band high"
+      },
+      "twin_temperature": {
+        "name": "{zone} optimiser twin temperature"
+      },
+      "heat_loss_time_constant": {
+        "name": "{zone} heat loss time constant"
+      },
+      "sun_gain": {
+        "name": "{zone} sun gain"
+      },
+      "heating_effect": {
+        "name": "{zone} heating effect"
+      },
+      "cooling_effect": {
+        "name": "{zone} cooling effect"
+      },
+      "model_error": {
+        "name": "{zone} model error"
+      },
+      "prediction_error_1h": {
+        "name": "{zone} 1 h prediction error"
+      },
+      "heat_setpoint_bias": {
+        "name": "{zone} heat setpoint bias"
+      },
+      "cool_setpoint_bias": {
+        "name": "{zone} cool setpoint bias"
+      }
     },
     "switch": {
-      "control": { "name": "Active control" }
+      "control": {
+        "name": "Active control"
+      }
     },
     "button": {
-      "nudge_warmer": { "name": "{zone} warmer" },
-      "nudge_cooler": { "name": "{zone} cooler" },
-      "clear_zone_nudges": { "name": "{zone} clear nudges" },
-      "clear_nudges": { "name": "Clear all nudges" }
+      "nudge_warmer": {
+        "name": "{zone} warmer"
+      },
+      "nudge_cooler": {
+        "name": "{zone} cooler"
+      },
+      "clear_zone_nudges": {
+        "name": "{zone} clear nudges"
+      },
+      "clear_nudges": {
+        "name": "Clear all nudges"
+      }
     }
   },
   "services": {
@@ -92,16 +161,38 @@
       "name": "Nudge temperature",
       "description": "Shift the comfort band warmer or cooler for a while.",
       "fields": {
-        "delta": { "name": "Change", "description": "Degrees to shift (negative = cooler)." },
-        "hours": { "name": "Duration", "description": "How long the nudge lasts (default from options)." },
-        "zone": { "name": "Zone", "description": "Zone id (e.g. bedroom). Leave empty for all zones." }
+        "delta": {
+          "name": "Change",
+          "description": "Degrees to shift (negative = cooler)."
+        },
+        "hours": {
+          "name": "Duration",
+          "description": "How long the nudge lasts (default from options)."
+        },
+        "zone": {
+          "name": "Zone",
+          "description": "Zone id (e.g. bedroom). Leave empty for all zones."
+        }
       }
     },
     "clear_nudges": {
       "name": "Clear nudges",
       "description": "Remove active nudges.",
       "fields": {
-        "zone": { "name": "Zone", "description": "Zone id. Leave empty to clear all." }
+        "zone": {
+          "name": "Zone",
+          "description": "Zone id. Leave empty to clear all."
+        }
+      }
+    },
+    "get_dashboard": {
+      "name": "Get dashboard YAML",
+      "description": "Returns a ready-made dashboard (built-in cards) using this integration's actual entity ids. Paste the 'yaml' value into a new dashboard's raw configuration editor.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Optimiser",
+          "description": "Which AC Optimiser entry (defaults to the first)."
+        }
       }
     }
   }

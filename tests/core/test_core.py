@@ -376,3 +376,72 @@ def test_setpoint_learner_ignores_idle_head():
     for i in range(40):  # cool setpoint 27, room 21, compressor idle: says nothing about the bias
         sl.observe(t + timedelta(minutes=5 * i), "cool", 27, 21.0, False)
     assert sl.count["cool"] == 0 and sl.bias["cool"] == 0
+
+
+# -- savings, twin, prediction check ---------------------------------------------------------
+
+from custom_components.ac_optimiser.core.engine import PredictionCheck  # noqa: E402
+from custom_components.ac_optimiser.core.savings import SavingsTracker  # noqa: E402
+
+
+def test_savings_tracker_integrates_and_skips_gaps():
+    sv = SavingsTracker()
+    sv.step(at(10), 1.0, 0.5, 0.2, 1.0, 0.0)
+    sv.step(at(10, 5), 1.0, 0.5, 0.2, 1.0, 0.0)
+    assert sv.total.actual_kwh == pytest.approx(1 / 12)
+    assert sv.total.energy_saved == pytest.approx(0.5 / 12)
+    assert sv.total.money_saved == pytest.approx(0.1 / 12)
+    assert sv.total.actual_discomfort == pytest.approx(1 / 12)
+    sv.step(at(11), 1.0, 0.5, 0.2)  # 55 min gap: not integrated
+    sv.step(at(11, 5), None, 0.5, 0.2)  # not estimating: clock moves only
+    assert sv.total.hours == pytest.approx(1 / 12)
+    again = SavingsTracker.from_dict(sv.as_dict())
+    assert again.total.actual_kwh == pytest.approx(sv.total.actual_kwh)
+    assert again.period(at(12), 1).actual_kwh == pytest.approx(1 / 12)
+
+
+def test_prediction_check_only_scores_ac_off_hours():
+    pc = PredictionCheck()
+    pc.add(at(11), 20.0)
+    pc.resolve(at(11, 2), 20.3)
+    assert pc.errors == [pytest.approx(0.3)]
+    pc.add(at(12), 20.0)
+    pc.note_ac(True)
+    pc.resolve(at(12, 2), 22.0)
+    assert len(pc.errors) == 1
+
+
+def _confident(eng: Engine) -> None:
+    for m in eng.models.values():
+        m.thermal.model.samples = 500
+        m.thermal.model.mse = 0.04
+        m.typical_kw = 1.0
+
+
+def test_twin_heats_a_cold_room_the_real_ac_ignored():
+    eng = Engine(["lr", "bed"], EngineSettings(latitude=LAT, longitude=LON))
+    _confident(eng)
+    res = None
+    for i in range(36):  # 3 h; real AC off, rooms stay cold
+        s = snap(at(9) + timedelta(minutes=5 * i), [zone("lr", 17.0), zone("bed", 17.5)],
+                 energy=EnergyReading(grid_power=500, ac_power=0, import_price=0.3))
+        s.outdoor_temp = 8.0
+        res = eng.step(s, {"lr": SCHEDULE, "bed": SCHEDULE}, 80)
+    assert res is not None
+    assert eng.twin.temps["lr"] > 18.5  # the twin warmed up toward the band
+    sv = eng.savings.total
+    assert sv.proposed_kwh > sv.actual_kwh == 0  # it would have used energy...
+    assert sv.proposed_discomfort < sv.actual_discomfort  # ...to keep the rooms comfortable
+    assert sv.money_saved < 0
+
+
+def test_twin_resyncs_at_midnight_and_pauses_without_model():
+    eng = Engine(["lr"], EngineSettings(latitude=LAT, longitude=LON))
+    _confident(eng)
+    eng.step(snap(at(23, 55), [zone("lr", 21.0)], energy=EnergyReading(grid_power=0, ac_power=0)), {"lr": SCHEDULE}, 50)
+    eng.twin.temps["lr"] = 30.0  # pretend it drifted
+    eng.step(snap(at(0, 0, day=11), [zone("lr", 21.0)], energy=EnergyReading(grid_power=0, ac_power=0)), {"lr": SCHEDULE}, 50)
+    assert eng.twin.temps["lr"] == pytest.approx(21.0, abs=0.2)
+    eng.models["lr"].thermal.model.samples = 0
+    eng.step(snap(at(0, 5, day=11), [zone("lr", 21.0)], energy=EnergyReading(grid_power=0, ac_power=0)), {"lr": SCHEDULE}, 50)
+    assert eng.twin.temps == {}

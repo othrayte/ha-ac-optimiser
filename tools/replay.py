@@ -278,6 +278,19 @@ def main() -> None:
             print(f"    3h drift backtest (AC off): n={len(checks)} MAE={mae:.2f}° vs 'no change' baseline {base:.2f}°")
         else:
             print("    3h drift backtest: model not yet confident or no AC-off windows")
+    sv = eng.savings.total
+    print(f"\nPotential savings if the optimiser had been in control (digital twin; covers {sv.hours:.0f} h where the model was confident):")
+    print(f"  AC energy: actual {sv.actual_kwh:.1f} kWh vs optimiser {sv.proposed_kwh:.1f} kWh -> potential saving {sv.energy_saved:.1f} kWh")
+    print(f"  AC cost at marginal price: actual ${sv.actual_cost:.2f} vs optimiser ${sv.proposed_cost:.2f} -> potential saving ${sv.money_saved:.2f}")
+    print(f"  Comfort (°C·h outside band, all rooms): actual {sv.actual_discomfort:.1f} vs optimiser {sv.proposed_discomfort:.1f}")
+    for day in sorted(eng.savings.daily)[-12:]:
+        d = eng.savings.daily[day]
+        print(f"    {day}: actual {d.actual_kwh:5.2f} kWh ${d.actual_cost:5.2f} out {d.actual_discomfort:5.1f}°h | "
+              f"optimiser {d.proposed_kwh:5.2f} kWh ${d.proposed_cost:5.2f} out {d.proposed_discomfort:5.1f}°h")
+    for z in zone_ids:
+        p = eng.predictions[z]
+        if p.mae is not None:
+            print(f"  [{z}] live 1 h prediction check (AC off): n={len(p.errors)} MAE={p.mae:.2f}° bias={p.bias:+.2f}°")
     print(f"\nPer-cycle output written to {out_path}")
 
 

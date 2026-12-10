@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import EntityCategory, UnitOfTemperature
+from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfPower, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -18,7 +19,18 @@ from .entity import AcOptimiserEntity
 
 async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     coord = entry.runtime_data
-    entities: list[SensorEntity] = [DecisionSensor(coord), ModeSensor(coord), EnergyPriceSensor(coord)]
+    currency = hass.config.currency
+    entities: list[SensorEntity] = [
+        DecisionSensor(coord),
+        ModeSensor(coord),
+        EnergyPriceSensor(coord),
+        PotentialSavingsSensor(coord, "potential_energy_savings", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY),
+        PotentialSavingsSensor(coord, "potential_cost_savings", currency, SensorDeviceClass.MONETARY),
+        _ValueSensor(
+            coord, "twin_ac_power", lambda c: round(sum(c.engine.twin.kw.values()), 3) if c.engine.twin.temps else None,
+            unit=UnitOfPower.KILO_WATT, device_class=SensorDeviceClass.POWER, precision=2, icon="mdi:flash-outline",
+        ),
+    ]
     for z in coord.zone_cfgs:
         zid, name = z[CONF_ZONE_ID], z[CONF_ZONE_NAME]
         entities += [
@@ -26,8 +38,151 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
             ComfortTargetSensor(coord, zid, name),
             DriftSensor(coord, zid, name),
             HeadModelSensor(coord, zid, name),
+            *_zone_value_sensors(coord, zid, name),
         ]
     async_add_entities(entities)
+
+
+def _theta(c: AcOptimiserCoordinator, zid: str, i: int) -> float | None:
+    model = c.engine.models[zid].thermal.model
+    return model.theta[i] if model.samples > 0 else None
+
+
+def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> list[SensorEntity]:
+    temp = {"unit": UnitOfTemperature.CELSIUS, "device_class": SensorDeviceClass.TEMPERATURE, "precision": 1}
+    diag = {"entity_category": EntityCategory.DIAGNOSTIC}
+
+    def band(i: int) -> Callable[[AcOptimiserCoordinator], float]:
+        return lambda c: round(c.data.bands[zid][0].low if i == 0 else c.data.bands[zid][0].high, 2)
+
+    def k(i: int, scale: float = 1.0) -> Callable[[AcOptimiserCoordinator], float | None]:
+        def get(c: AcOptimiserCoordinator) -> float | None:
+            v = _theta(c, zid, i)
+            return None if v is None else round(v * scale, 3)
+
+        return get
+
+    def time_constant(c: AcOptimiserCoordinator) -> float | None:
+        v = _theta(c, zid, 0)
+        return None if not v else round(1 / v, 1)
+
+    def pred(c: AcOptimiserCoordinator) -> float | None:
+        mae = c.engine.predictions[zid].mae
+        return None if mae is None else round(mae, 3)
+
+    rate = "°C/h"
+    per_kw = "°C/h/kW"
+    return [
+        _ValueSensor(coord, "band_low", band(0), zid, name, **temp, icon="mdi:thermometer-chevron-down"),
+        _ValueSensor(coord, "band_high", band(1), zid, name, **temp, icon="mdi:thermometer-chevron-up"),
+        _ValueSensor(
+            coord, "twin_temperature", lambda c: round(c.engine.twin.temps[zid], 2) if zid in c.engine.twin.temps else None,
+            zid, name, **temp, icon="mdi:home-thermometer-outline",
+        ),
+        _ValueSensor(coord, "heat_loss_time_constant", time_constant, zid, name, unit="h", precision=1, icon="mdi:home-clock", **diag),
+        _ValueSensor(coord, "sun_gain", k(1), zid, name, unit=rate, precision=2, icon="mdi:weather-sunny", **diag),
+        _ValueSensor(coord, "heating_effect", k(3), zid, name, unit=per_kw, precision=2, icon="mdi:fire", **diag),
+        _ValueSensor(coord, "cooling_effect", k(4, -1.0), zid, name, unit=per_kw, precision=2, icon="mdi:snowflake", **diag),
+        _ValueSensor(
+            coord, "model_error", lambda c: round(c.engine.models[zid].thermal.model.rmse, 3), zid, name,
+            unit=rate, precision=2, icon="mdi:chart-bell-curve", **diag,
+        ),
+        _ValueSensor(coord, "prediction_error_1h", pred, zid, name, unit=UnitOfTemperature.CELSIUS, precision=2, icon="mdi:target", **diag),
+        _ValueSensor(
+            coord, "heat_setpoint_bias", lambda c: round(c.engine.models[zid].setpoint.bias["heat"], 2), zid, name,
+            unit=UnitOfTemperature.CELSIUS, precision=1, icon="mdi:thermostat", **diag,
+        ),
+        _ValueSensor(
+            coord, "cool_setpoint_bias", lambda c: round(c.engine.models[zid].setpoint.bias["cool"], 2), zid, name,
+            unit=UnitOfTemperature.CELSIUS, precision=1, icon="mdi:thermostat", **diag,
+        ),
+    ]
+
+
+class _ValueSensor(AcOptimiserEntity, SensorEntity):
+    """A measurement read from the coordinator/engine; recorded so it can be graphed over time."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        coord: AcOptimiserCoordinator,
+        key: str,
+        getter: Callable[[AcOptimiserCoordinator], float | None],
+        zone_id: str | None = None,
+        zone_name: str | None = None,
+        *,
+        unit: str | None = None,
+        device_class: SensorDeviceClass | None = None,
+        precision: int | None = None,
+        icon: str | None = None,
+        entity_category: EntityCategory | None = None,
+    ) -> None:
+        super().__init__(coord, key, zone_id, zone_name)
+        self._attr_translation_key = key
+        self._getter = getter
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = device_class
+        self._attr_suggested_display_precision = precision
+        self._attr_icon = icon
+        self._attr_entity_category = entity_category
+
+    @property
+    def native_value(self) -> float | None:
+        return self._getter(self.coordinator)
+
+
+class PotentialSavingsSensor(AcOptimiserEntity, SensorEntity):
+    """What would change if the optimiser were in control (shadow mode only).
+
+    Actual AC use is compared with a digital twin of each room driven by the optimiser's
+    own decisions; see core/savings.py. Not called "saved" because nothing was controlled.
+    """
+
+    _attr_state_class = SensorStateClass.TOTAL
+
+    def __init__(self, coord: AcOptimiserCoordinator, key: str, unit: str, device_class: SensorDeviceClass) -> None:
+        super().__init__(coord, key)
+        self._attr_translation_key = key
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = device_class
+        self._attr_suggested_display_precision = 2
+        self._attr_icon = "mdi:piggy-bank-outline" if device_class == SensorDeviceClass.MONETARY else "mdi:lightning-bolt-outline"
+        self._energy = device_class == SensorDeviceClass.ENERGY
+
+    def _value(self, t) -> float:
+        return round(t.energy_saved if self._energy else t.money_saved, 3)
+
+    @property
+    def native_value(self) -> float:
+        return self._value(self.coordinator.engine.savings.total)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        sv = self.coordinator.engine.savings
+        now = self.coordinator.data.decision.time
+
+        def summary(t) -> dict[str, float]:
+            return {
+                "potential_savings": self._value(t),
+                "actual_kwh": round(t.actual_kwh, 2),
+                "optimiser_kwh": round(t.proposed_kwh, 2),
+                "actual_cost": round(t.actual_cost, 2),
+                "optimiser_cost": round(t.proposed_cost, 2),
+                "actual_outside_band_deg_h": round(t.actual_discomfort, 1),
+                "optimiser_outside_band_deg_h": round(t.proposed_discomfort, 1),
+                "hours_covered": round(t.hours, 1),
+            }
+
+        return {
+            "basis": "shadow estimate: actual AC use vs a simulated twin of each room under the optimiser's control",
+            "since": sv.since.isoformat() if sv.since else None,
+            "estimating_now": bool(self.coordinator.engine.twin.temps),
+            "today": summary(sv.period(now, 1)),
+            "last_7_days": summary(sv.period(now, 7)),
+            "last_30_days": summary(sv.period(now, 30)),
+            "total": summary(sv.total),
+        }
 
 
 class DecisionSensor(AcOptimiserEntity, SensorEntity):
