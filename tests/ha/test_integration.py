@@ -200,3 +200,70 @@ async def test_options_flow_updates_and_reloads(hass: HomeAssistant, world) -> N
     assert coord.engine.settings.comfort.away_widen == 4.0
     target = hass.states.get("sensor.ac_optimiser_bedroom_comfort_target")
     assert (target.attributes["low"], target.attributes["high"]) == (20.0, 22.0)
+
+
+async def test_setup_form_prefilled_from_energy_dashboard(hass: HomeAssistant, world, hass_storage) -> None:
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    # A price integration exposing price + forecast on the same device (Amber-style).
+    price_entry = MockConfigEntry(domain="price_integration")
+    price_entry.add_to_hass(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=price_entry.entry_id, identifiers={("price_integration", "site")})
+    reg = er.async_get(hass)
+    for uid, eid in (("fi", "site_feed_in_price"), ("fif", "site_feed_in_forecast"), ("gf", "site_general_forecast")):
+        reg.async_get_or_create("sensor", "price_integration", uid, suggested_object_id=eid, device_id=dev.id)
+    hass.states.async_set("sensor.site_feed_in_price", "0.1", {"channel_type": "feedIn"})
+    hass.states.async_set("sensor.site_general_forecast", "0.3", {"channel_type": "general", "forecasts": []})
+    hass.states.async_set("sensor.site_feed_in_forecast", "0.1", {"channel_type": "feedIn", "forecasts": []})
+    hass.states.async_set("sensor.pv", "1200", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.ev_power", "0", {"unit_of_measurement": "W"})
+
+    hass_storage["energy"] = {
+        "version": 1,
+        "minor_version": 3,
+        "key": "energy",
+        "data": {
+            "energy_sources": [
+                {"type": "grid", "stat_energy_from": "sensor.e_in", "stat_energy_to": "sensor.e_out", "stat_cost": None,
+                 "entity_energy_price": "sensor.general_price", "number_energy_price": None, "stat_compensation": None,
+                 "entity_energy_price_export": "sensor.site_feed_in_price", "number_energy_price_export": None,
+                 "stat_rate": "sensor.mains", "power_config": {"stat_rate": "sensor.mains"}, "cost_adjustment_day": 0.0},
+                {"type": "battery", "stat_energy_from": "sensor.b_out", "stat_energy_to": "sensor.b_in",
+                 "power_config": {"stat_rate_from": "sensor.batt_discharge", "stat_rate_to": "sensor.batt_charge"},
+                 "stat_soc": "sensor.soc", "stat_rate": "sensor.generated_net"},
+                {"type": "solar", "stat_energy_from": "sensor.pv_energy", "config_entry_solar_forecast": None, "stat_rate": "sensor.pv"},
+            ],
+            "device_consumption": [
+                {"stat_consumption": "sensor.ev_energy", "name": "EV Charger", "stat_rate": "sensor.ev_power"},
+                {"stat_consumption": "sensor.ac_energy", "name": "Air Conditioner", "stat_rate": "sensor.ac_power"},
+            ],
+            "device_consumption_water": [],
+        },
+    }
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    suggested = {
+        str(k): k.description["suggested_value"]
+        for k in result["data_schema"].schema
+        if isinstance(getattr(k, "description", None), dict) and "suggested_value" in k.description
+    }
+    assert suggested == {
+        "grid_power": "sensor.mains",
+        "grid_invert": False,
+        "import_price": "sensor.general_price",
+        "feed_in_price": "sensor.site_feed_in_price",
+        "feed_in_forecast": "sensor.site_feed_in_forecast",
+        "battery_soc": "sensor.soc",
+        "battery_discharge_power": "sensor.batt_discharge",
+        "battery_charge_power": "sensor.batt_charge",
+        "pv_power": "sensor.pv",
+        "ac_power": "sensor.ac_power",
+    }
+
+
+async def test_setup_form_without_energy_dashboard(hass: HomeAssistant, world) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert not any(
+        isinstance(getattr(k, "description", None), dict) and "suggested_value" in k.description for k in result["data_schema"].schema
+    )

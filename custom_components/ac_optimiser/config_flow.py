@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
@@ -40,16 +39,17 @@ from .const import (
     DOMAIN,
     OPT_AC_STANDBY_W,
     OPT_AWAY_WIDEN,
-    OPT_HOME_TOLERANCE,
-    OPT_RECOVER,
     OPT_DEFAULT_HIGH,
     OPT_DEFAULT_LOW,
     OPT_DRY_OFF,
     OPT_DRY_ON,
+    OPT_HOME_TOLERANCE,
     OPT_IDEAL,
     OPT_NUDGE_HOURS,
+    OPT_RECOVER,
     OPT_SOAK_SHIFT,
 )
+from .suggest import async_energy_preferences, suggestions_from_energy
 
 
 def _entity(domain: str | list[str], device_class: str | None = None, multiple: bool = False) -> selector.EntitySelector:
@@ -105,7 +105,9 @@ class AcOptimiserConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._data = dict(user_input)
             return await self.async_step_zone()
-        return self.async_show_form(step_id="user", data_schema=GLOBAL_SCHEMA)
+        # Pre-fill what we can from the Energy dashboard; the user can change or clear any of it.
+        suggested = suggestions_from_energy(self.hass, await async_energy_preferences(self.hass))
+        return self.async_show_form(step_id="user", data_schema=self.add_suggested_values_to_schema(GLOBAL_SCHEMA, suggested))
 
     async def async_step_zone(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}

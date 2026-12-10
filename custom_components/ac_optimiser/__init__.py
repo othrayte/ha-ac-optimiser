@@ -6,7 +6,6 @@ v0.1 runs in shadow mode: it learns and proposes, it never commands the AC.
 from __future__ import annotations
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall

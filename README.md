@@ -70,6 +70,16 @@ Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it o
 
 ### Shared inputs
 
+If you've set up the **Energy dashboard** (Settings → Dashboards → Energy), the energy fields below are filled in for you:
+- grid power and its sign;
+- import and feed-in price;
+- battery charge level and charge/discharge power;
+- solar power;
+- AC power, taken from an individual device named like *Air Conditioner*, *AC*, *HVAC* or *Heat pump* that has a power sensor;
+- the feed-in price forecast, when your price integration provides one on the same device as the feed-in price (as Amber does).
+
+Check them, then fill in the rest. A field is left empty when the Energy dashboard is ambiguous, for example two batteries or two AC-like devices. Adding power sensors to your Energy dashboard sources is the easiest way to get these prefilled.
+
 | Field | Pick | What it's used for | If you leave it empty |
 | --- | --- | --- | --- |
 | **Weather entity** *(required)* | A weather entity with an **hourly** forecast that includes **cloud coverage**, such as Met.no (`weather.home` from the Meteorologisk institutt integration). Avoid daily-only entities. | The hourly forecast (temperature, cloud) for pre-cooling or pre-heating on free energy and for 3-hour drift predictions. Cloud cover estimates how much sun is hitting the house. It is also the fallback for the current outdoor temperature. | Required. Without cloud cover, the sun estimate assumes 50% cloud. |
@@ -80,7 +90,7 @@ Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it o
 | **Grid sensor is positive when exporting** | Tick this only if your meter reads **positive while exporting**. Most read positive when importing. | Fixes the sign. | — |
 | **Solar (PV) power sensor** | Inverter PV output. | Logged only, for future use. PV output is deliberately *not* used to measure sunshine: when a full battery curtails solar, the PV figure drops even though the sun is still out. | Nothing changes. |
 | **Battery state of charge** | Battery SoC in %. | Curtailment detection. A full battery (≥ 98%), a feed-in price at or below zero, and the grid near zero together mean solar is being thrown away, so the AC is free. | It can't recognise curtailment, but it still notices negative feed-in while exporting. |
-| **Battery charging power** / **discharging power** | Two sensors, both positive, in W or kW. If your system has a single signed sensor, use template sensors to split it. | When the grid is near zero, tells it whether solar is charging the battery or the battery is supplying the house. Either way the AC is using stored energy, valued at the best upcoming feed-in price. | That situation is treated as importing. |
+| **Battery charging power** / **discharging power** | Two sensors, both positive, in W or kW. A single signed sensor (positive when discharging, like the Energy dashboard's) can go in *discharging power* alone. | When the grid is near zero, tells it whether solar is charging the battery or the battery is supplying the house. Either way the AC is using stored energy, valued at the best upcoming feed-in price. | That situation is treated as importing. |
 | **AC power sensor** | Power of the whole split system, outdoor unit included, e.g. a clamp meter on the AC circuit. | How hard the AC is working, which drives most of the learning: the heating/cooling effect in the thermal model, whether a head is actually running (for the setpoint correction), and the expected heating rate (for pre-heat timing). | The thermal model only learns while all heads are off. The setpoint correction never learns. Pre-heat timing uses a default rate. |
 | **Import (general) price** | Your current import price in $/kWh, e.g. Amber's *General Price*. | The price of a kWh when importing. | Shown as unknown. |
 | **Feed-in price** | Your current feed-in price in $/kWh, **positive when you are paid**, e.g. Amber's *Feed In Price*. | What exporting a kWh earns instead. A price at or below zero means energy is free to use. | It can't recognise free energy from prices. |
