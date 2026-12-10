@@ -1,0 +1,108 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "AC Optimiser",
+        "description": "Pick the shared inputs. Everything except the weather and presence entities is optional; the more you give it, the more it can learn. v0.1 only observes and proposes — it never changes your AC.",
+        "data": {
+          "name": "Name",
+          "weather": "Weather entity (hourly forecast)",
+          "outdoor_temp": "Outdoor temperature sensor (optional, overrides the weather entity)",
+          "presence": "Presence entities (home if any is home/on, or a zone with people in it)",
+          "arriving": "'Arriving soon' entity (timer active or on = restore full comfort)",
+          "grid_power": "Grid power sensor",
+          "grid_invert": "Grid sensor is positive when exporting",
+          "pv_power": "Solar (PV) power sensor",
+          "battery_soc": "Battery state of charge",
+          "battery_charge_power": "Battery charging power",
+          "battery_discharge_power": "Battery discharging power",
+          "ac_power": "AC power sensor (whole system)",
+          "import_price": "Import (general) price sensor",
+          "feed_in_price": "Feed-in price sensor (positive = you are paid)",
+          "feed_in_forecast": "Feed-in price forecast sensor (Amber 'forecasts' attribute)"
+        }
+      },
+      "zone": {
+        "title": "Zone {count}",
+        "description": "One zone per AC head.",
+        "data": {
+          "name": "Zone name",
+          "climate": "AC head (climate entity)",
+          "room_temp": "Room temperature sensor",
+          "room_humidity": "Room humidity sensor",
+          "schedule": "Comfort schedule (schedule helper with min/max data)",
+          "weight": "Priority weight when zones disagree",
+          "add_another": "Add another zone after this one"
+        }
+      }
+    },
+    "error": {
+      "duplicate_zone": "A zone with this name already exists.",
+      "duplicate_climate": "That AC head is already used by another zone."
+    },
+    "abort": {
+      "already_configured": "An optimiser with this name already exists."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tuning",
+        "data": {
+          "ideal_temperature": "Preferred temperature (shown as the zone target when idle)",
+          "default_low": "Band low when no schedule block applies",
+          "default_high": "Band high when no schedule block applies",
+          "away_widen": "Widen the band by this much each side when away",
+          "home_tolerance": "When home, hold the preferred temperature ± this inside the schedule band (0 = use the full schedule band)",
+          "recover": "After leaving the band, recover this far back inside it",
+          "dry_on": "Start drying at humidity",
+          "dry_off": "Stop drying at humidity",
+          "soak_shift": "Pre-condition this far toward the band edge on free energy",
+          "nudge_hours": "Nudge duration",
+          "ac_standby_w": "AC standby power (below this the compressor is off)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "decision": { "name": "Decision" },
+      "mode": {
+        "name": "Proposed mode",
+        "state": { "off": "Off", "heat": "Heat", "cool": "Cool", "dry": "Dry" }
+      },
+      "marginal_price": { "name": "Marginal energy price" },
+      "proposed_setpoint": { "name": "{zone} proposed setpoint" },
+      "comfort_target": { "name": "{zone} comfort target" },
+      "drift_3h": { "name": "{zone} in 3 h without AC" },
+      "head_bias": { "name": "{zone} head bias" }
+    },
+    "switch": {
+      "control": { "name": "Active control" }
+    },
+    "button": {
+      "nudge_warmer": { "name": "{zone} warmer" },
+      "nudge_cooler": { "name": "{zone} cooler" },
+      "clear_zone_nudges": { "name": "{zone} clear nudges" },
+      "clear_nudges": { "name": "Clear all nudges" }
+    }
+  },
+  "services": {
+    "nudge": {
+      "name": "Nudge temperature",
+      "description": "Shift the comfort band warmer or cooler for a while.",
+      "fields": {
+        "delta": { "name": "Change", "description": "Degrees to shift (negative = cooler)." },
+        "hours": { "name": "Duration", "description": "How long the nudge lasts (default from options)." },
+        "zone": { "name": "Zone", "description": "Zone id (e.g. bedroom). Leave empty for all zones." }
+      }
+    },
+    "clear_nudges": {
+      "name": "Clear nudges",
+      "description": "Remove active nudges.",
+      "fields": {
+        "zone": { "name": "Zone", "description": "Zone id. Leave empty to clear all." }
+      }
+    }
+  }
+}

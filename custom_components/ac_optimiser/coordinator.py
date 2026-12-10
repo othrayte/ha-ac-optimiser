@@ -1,0 +1,218 @@
+"""Coordinator: reads HA state every cycle, runs the engine, persists learning.
+
+v0.1 is observe-only. Nothing in this module calls a climate service.
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import os
+from datetime import datetime
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from . import inputs
+from .const import (
+    CONF_ARRIVING,
+    CONF_CLIMATE,
+    CONF_PRESENCE,
+    CONF_SCHEDULE,
+    CONF_WEATHER,
+    CONF_WEIGHT,
+    CONF_ZONE_ID,
+    DEFAULT_OPTIONS,
+    DOMAIN,
+    FORECAST_REFRESH,
+    OPT_AC_STANDBY_W,
+    OPT_AWAY_WIDEN,
+    OPT_HOME_TOLERANCE,
+    OPT_RECOVER,
+    OPT_DEFAULT_HIGH,
+    OPT_DEFAULT_LOW,
+    OPT_DRY_OFF,
+    OPT_DRY_ON,
+    OPT_IDEAL,
+    OPT_SOAK_SHIFT,
+    SCHEDULE_REFRESH,
+    UPDATE_INTERVAL,
+)
+from .core.comfort import ComfortSettings
+from .core.decision import DecisionSettings
+from .core.engine import CycleResult, Engine, EngineSettings
+from .core.types import Snapshot, WeatherPoint
+
+_LOGGER = logging.getLogger(__name__)
+STORAGE_VERSION = 1
+MODELS_KEY = f"{DOMAIN}.models"  # keyed by climate entity, survives re-adding the entry
+
+
+class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
+    config_entry: ConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=UPDATE_INTERVAL)
+        self.cfg = dict(entry.data)
+        self.zone_cfgs = inputs.zones(self.cfg)
+        opts = {**DEFAULT_OPTIONS, **entry.options}
+        self.engine = Engine([z[CONF_ZONE_ID] for z in self.zone_cfgs], self._settings(opts))
+        self._models_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, MODELS_KEY)
+        self._state_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._models_all: dict[str, Any] = {}
+        self._forecast: list[WeatherPoint] = []
+        self._forecast_raw: list[dict[str, Any]] = []
+        self._forecast_at: datetime | None = None
+        self._schedules: dict[str, dict[str, Any] | None] = {}
+        self._schedules_at: datetime | None = None
+        self.log_dir = hass.config.path(DOMAIN)
+        self.last_error: str | None = None
+
+    def _settings(self, opts: dict[str, Any]) -> EngineSettings:
+        weights = {z[CONF_ZONE_ID]: float(z.get(CONF_WEIGHT, 1.0)) for z in self.zone_cfgs}
+        return EngineSettings(
+            latitude=self.hass.config.latitude,
+            longitude=self.hass.config.longitude,
+            standby_w=float(opts[OPT_AC_STANDBY_W]),
+            comfort=ComfortSettings(
+                default_low=float(opts[OPT_DEFAULT_LOW]),
+                default_high=float(opts[OPT_DEFAULT_HIGH]),
+                ideal=float(opts[OPT_IDEAL]),
+                away_widen=float(opts[OPT_AWAY_WIDEN]),
+                home_tolerance=float(opts[OPT_HOME_TOLERANCE]),
+            ),
+            decision=DecisionSettings(
+                recover=float(opts[OPT_RECOVER]),
+                dry_on=float(opts[OPT_DRY_ON]),
+                dry_off=float(opts[OPT_DRY_OFF]),
+                soak_shift=float(opts[OPT_SOAK_SHIFT]),
+                weights=weights,
+            ),
+        )
+
+    # -- persistence ------------------------------------------------------------
+    async def async_load(self) -> None:
+        self._models_all = await self._models_store.async_load() or {}
+        by_zone = {}
+        for z in self.zone_cfgs:
+            data = self._models_all.get(z[CONF_CLIMATE])
+            if data:
+                by_zone[z[CONF_ZONE_ID]] = data
+        self.engine.load_models(by_zone)
+        self.engine.load_state(await self._state_store.async_load() or {})
+
+    def _models_to_save(self) -> dict[str, Any]:
+        out = dict(self._models_all)
+        models = self.engine.models_dict()
+        for z in self.zone_cfgs:
+            out[z[CONF_CLIMATE]] = models[z[CONF_ZONE_ID]]
+        self._models_all = out
+        return out
+
+    def schedule_save(self) -> None:
+        self._models_store.async_delay_save(self._models_to_save, 60)
+        self._state_store.async_delay_save(self.engine.state_dict, 10)
+
+    async def async_shutdown(self) -> None:
+        await self._models_store.async_save(self._models_to_save())
+        await self._state_store.async_save(self.engine.state_dict())
+        await super().async_shutdown()
+
+    # -- cached inputs ------------------------------------------------------------
+    async def _refresh_forecast(self, now: datetime) -> None:
+        if self._forecast_at and now - self._forecast_at < FORECAST_REFRESH:
+            self._forecast = inputs.parse_forecast(self._forecast_raw, now)
+            return
+        weather = self.cfg.get(CONF_WEATHER)
+        try:
+            resp = await self.hass.services.async_call(
+                "weather",
+                "get_forecasts",
+                {"entity_id": weather, "type": "hourly"},
+                blocking=True,
+                return_response=True,
+            )
+            self._forecast_raw = list(((resp or {}).get(weather) or {}).get("forecast") or [])
+            self._forecast_at = now
+        except Exception as err:  # noqa: BLE001 - forecast is optional input
+            _LOGGER.debug("Hourly forecast unavailable from %s: %s", weather, err)
+        self._forecast = inputs.parse_forecast(self._forecast_raw, now)
+
+    async def _refresh_schedules(self, now: datetime) -> None:
+        if self._schedules_at and now - self._schedules_at < SCHEDULE_REFRESH:
+            return
+        ids = {z[CONF_ZONE_ID]: z.get(CONF_SCHEDULE) for z in self.zone_cfgs}
+        wanted = sorted({e for e in ids.values() if e})
+        resp: dict[str, Any] = {}
+        if wanted:
+            try:
+                resp = (
+                    await self.hass.services.async_call(
+                        "schedule", "get_schedule", {"entity_id": wanted}, blocking=True, return_response=True
+                    )
+                    or {}
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Could not read schedules %s: %s", wanted, err)
+                return
+        self._schedules = {zid: resp.get(eid) if eid else None for zid, eid in ids.items()}
+        self._schedules_at = now
+
+    def invalidate_schedules(self) -> None:
+        self._schedules_at = None
+
+    # -- cycle --------------------------------------------------------------------
+    async def _async_update_data(self) -> CycleResult:
+        now = dt_util.now()
+        await self._refresh_forecast(now)
+        await self._refresh_schedules(now)
+        snap = self.build_snapshot(now)
+        _, _, cloud = inputs.outdoor_now(self.hass, self.cfg)
+        result = self.engine.step(snap, self._schedules, cloud)
+        await self.hass.async_add_executor_job(self._append_sample, result.sample)
+        self.schedule_save()
+        return result
+
+    def build_snapshot(self, now: datetime) -> Snapshot:
+        temp, hum, _ = inputs.outdoor_now(self.hass, self.cfg)
+        return Snapshot(
+            time=now,
+            zones=[inputs.read_zone(self.hass, z) for z in self.zone_cfgs],
+            outdoor_temp=temp,
+            outdoor_humidity=hum,
+            occupied=inputs.is_present(self.hass, list(self.cfg.get(CONF_PRESENCE, []))),
+            arriving=inputs.is_arriving(self.hass, self.cfg.get(CONF_ARRIVING)),
+            energy=inputs.read_energy(self.hass, self.cfg),
+            forecast=self._forecast,
+        )
+
+    def _append_sample(self, row: dict[str, Any]) -> None:
+        """Append to a monthly CSV in <config>/ac_optimiser/ (kept in HA backups)."""
+        os.makedirs(self.log_dir, exist_ok=True)
+        path = os.path.join(self.log_dir, f"samples-{row['time'][:7]}.csv")
+        new = not os.path.exists(path)
+        with open(path, "a", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(row.keys()), extrasaction="ignore")
+            if new:
+                writer.writeheader()
+            writer.writerow(row)
+
+    # -- actions ------------------------------------------------------------------
+    def add_nudge(self, delta: float, hours: float, zone_id: str | None) -> None:
+        self.engine.add_nudge(delta, hours, dt_util.now(), zone_id)
+        self.schedule_save()
+
+    def clear_nudges(self, zone_id: str | None) -> None:
+        self.engine.clear_nudges(zone_id)
+        self.schedule_save()
+
+    def actual(self, zone_id: str) -> dict[str, Any]:
+        zone = next(z for z in self.zone_cfgs if z[CONF_ZONE_ID] == zone_id)
+        st = self.hass.states.get(zone[CONF_CLIMATE])
+        if st is None:
+            return {}
+        return {"hvac_mode": st.state, "setpoint": st.attributes.get("temperature"), "fan_mode": st.attributes.get("fan_mode")}

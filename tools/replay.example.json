@@ -1,0 +1,71 @@
+{
+  "_comment": "Example only: copy to data/replay.local.json (gitignored) and replace with your own entity ids and location.",
+  "latitude": -33.87,
+  "longitude": 151.21,
+  "timezone": "Australia/Sydney",
+  "weather": "weather.home",
+  "outdoor_temp": "sensor.outdoor_temperature",
+  "presence": [
+    "person.resident"
+  ],
+  "arriving": "timer.precondition_house",
+  "grid_power": "sensor.mains_power",
+  "pv_power": "sensor.inverter_pv_power",
+  "battery_soc": "sensor.battery_soc",
+  "battery_charge_power": "sensor.battery_charging_power",
+  "battery_discharge_power": "sensor.battery_discharging_power",
+  "ac_power": "sensor.air_conditioner_power",
+  "import_price": "sensor.home_general_price",
+  "feed_in_price": "sensor.home_feed_in_price",
+  "units": {
+    "sensor.inverter_pv_power": "W",
+    "sensor.battery_charging_power": "kW",
+    "sensor.battery_discharging_power": "kW",
+    "sensor.mains_power": "W",
+    "sensor.air_conditioner_power": "W"
+  },
+  "zones": [
+    {
+      "zone_id": "living_room",
+      "climate": "climate.living_room",
+      "room_temp": "sensor.living_room_temperature",
+      "room_humidity": "sensor.living_room_humidity",
+      "schedule": "schedule.living_room_comfort",
+      "weight": 1.0
+    },
+    {
+      "zone_id": "bedroom",
+      "climate": "climate.bedroom",
+      "room_temp": "sensor.bedroom_temperature",
+      "room_humidity": "sensor.bedroom_humidity",
+      "schedule": "schedule.bedroom_comfort",
+      "weight": 1.0
+    }
+  ],
+  "attribute_entities": [
+    "climate.living_room",
+    "climate.bedroom",
+    "weather.home",
+    "sensor.home_feed_in_forecast"
+  ],
+  "plain_entities": [
+    "sensor.outdoor_temperature",
+    "person.resident",
+    "timer.precondition_house",
+    "sensor.mains_power",
+    "sensor.air_conditioner_power",
+    "sensor.inverter_pv_power",
+    "sensor.battery_soc",
+    "sensor.battery_charging_power",
+    "sensor.battery_discharging_power",
+    "sensor.home_general_price",
+    "sensor.home_feed_in_price",
+    "sensor.living_room_temperature",
+    "sensor.living_room_humidity",
+    "sensor.bedroom_temperature",
+    "sensor.bedroom_humidity"
+  ],
+  "head_min": 18,
+  "head_max": 30,
+  "head_step": 1
+}
