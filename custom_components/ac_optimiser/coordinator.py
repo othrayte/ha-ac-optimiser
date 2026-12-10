@@ -75,6 +75,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self._schedules_at: datetime | None = None
         self.log_dir = hass.config.path(DOMAIN)
         self.last_error: str | None = None
+        self.hub_device_id: str | None = None  # set in async_setup_entry
 
     def _settings(self, opts: dict[str, Any]) -> EngineSettings:
         weights = {z[CONF_ZONE_ID]: float(z.get(CONF_WEIGHT, 1.0)) for z in self.zone_cfgs}

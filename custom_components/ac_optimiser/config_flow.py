@@ -171,7 +171,7 @@ class AcOptimiserConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         if user_input is not None:
             return self.async_update_and_abort(entry, title=user_input[CONF_NAME], data=user_input)
-        current = {CONF_NAME: entry.title, **entry.data}
+        current = {**entry.data, CONF_NAME: entry.title}  # the title wins if it was renamed in the UI
         return self.async_show_form(step_id="reconfigure", data_schema=self.add_suggested_values_to_schema(GLOBAL_SCHEMA, current))
 
     @classmethod

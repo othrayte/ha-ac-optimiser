@@ -13,6 +13,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -28,6 +29,7 @@ from .const import (
     SERVICE_CLEAR_NUDGES,
     SERVICE_NUDGE,
     SUBENTRY_ZONE,
+    VERSION,
 )
 from .coordinator import AcOptimiserCoordinator
 
@@ -102,6 +104,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    # The hub device first, so each zone's device can name it as its parent.
+    hub = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        name=entry.title,
+        manufacturer="AC Optimiser",
+        model="Shadow mode",
+        sw_version=VERSION,
+    )
+    coordinator.hub_device_id = hub.id
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Reconfigure, options and zone add/change/remove all land here: rebuild with the new settings.
     entry.async_on_unload(entry.add_update_listener(_async_reload))

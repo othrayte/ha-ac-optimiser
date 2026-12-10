@@ -25,7 +25,7 @@ class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
                 manufacturer="AC Optimiser",
                 model="Zone",
                 sw_version=VERSION,
-                via_device=(DOMAIN, entry.entry_id),
+                via_device_id=coordinator.hub_device_id,
             )
         else:
             self._attr_device_info = DeviceInfo(

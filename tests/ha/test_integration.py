@@ -379,7 +379,10 @@ def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | Non
     return ent.config_subentry_id, dr.async_get(hass).async_get(ent.device_id).name
 
 
-async def test_migrates_zone_list_to_subentries_keeping_entity_ids(hass: HomeAssistant, world, hass_storage) -> None:
+async def test_migrates_zone_list_to_subentries_keeping_entity_ids(hass: HomeAssistant, world, caplog) -> None:
+    import logging
+
+    from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
     old = MockConfigEntry(
@@ -387,12 +390,24 @@ async def test_migrates_zone_list_to_subentries_keeping_entity_ids(hass: HomeAss
         unique_id="ac_optimiser", version=1, minor_version=1,
     )
     old.add_to_hass(hass)
-    # An entity the user renamed under the old layout keeps its id after migration.
-    er.async_get(hass).async_get_or_create(
-        "sensor", DOMAIN, f"{old.entry_id}_bedroom_comfort_target", config_entry=old, suggested_object_id="my_bedroom_target"
+    # As 0.1.3 left it: every entity on the one hub device, none on a subentry.
+    hub = dr.async_get(hass).async_get_or_create(config_entry_id=old.entry_id, identifiers={(DOMAIN, old.entry_id)}, name="AC Optimiser")
+    ereg = er.async_get(hass)
+    ereg.async_get_or_create(
+        "sensor", DOMAIN, f"{old.entry_id}_bedroom_comfort_target", config_entry=old, device_id=hub.id,
+        suggested_object_id="my_bedroom_target",  # renamed by the user; must survive
     )
-    assert await hass.config_entries.async_setup(old.entry_id)
-    await hass.async_block_till_done()
+    ereg.async_get_or_create(
+        "sensor", DOMAIN, f"{old.entry_id}_decision", config_entry=old, device_id=hub.id, suggested_object_id="ac_optimiser_decision"
+    )
+    with caplog.at_level(logging.WARNING):
+        assert await hass.config_entries.async_setup(old.entry_id)
+        await hass.async_block_till_done()
+    problems = [
+        r.getMessage() for r in caplog.records
+        if r.levelno >= logging.WARNING and "ac_optimiser" in r.getMessage() and "has not been tested" not in r.getMessage()
+    ]
+    assert not problems  # e.g. registry deprecations hit on the upgrade path
 
     assert old.minor_version == 2 and "zones" not in old.data
     subs = {s.unique_id: s for s in old.subentries.values()}
@@ -401,15 +416,21 @@ async def test_migrates_zone_list_to_subentries_keeping_entity_ids(hass: HomeAss
     assert hass.states.get("sensor.ac_optimiser_bedroom_comfort_target") is None
     assert _zone_of(hass, "sensor.my_bedroom_target") == (subs["bedroom"].subentry_id, "AC Optimiser Bedroom")
     assert _zone_of(hass, "button.ac_optimiser_living_room_warmer") == (subs["living_room"].subentry_id, "AC Optimiser Living Room")
+    assert ereg.async_get("sensor.ac_optimiser_decision").device_id == hub.id  # globals stay on the hub
+    assert ereg.async_get("sensor.ac_optimiser_decision").config_subentry_id is None
+    assert dr.async_get(hass).async_get(hub.id) is not None
 
 
 async def test_reconfigure_shared_inputs(hass: HomeAssistant, world) -> None:
     entry = await _setup(hass)
+    hass.config_entries.async_update_entry(entry, title="Home AC")  # renamed in the UI
+    await hass.async_block_till_done()
     result = await entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "reconfigure"
-    # Current values are pre-filled.
+    # Current values are pre-filled, with the current title.
     schema = {str(k): k.description for k in result["data_schema"].schema}
     assert schema["grid_power"]["suggested_value"] == "sensor.mains"
+    assert schema["name"]["suggested_value"] == "Home AC"
     new = {k: v for k, v in GLOBAL.items() if k != "grid_power"} | {"weather": "weather.other"}
     hass.states.async_set("weather.other", "sunny", {"temperature": 30})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], new)
