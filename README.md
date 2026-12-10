@@ -98,6 +98,12 @@ Check them, then fill in the rest. A field is left empty when the Energy dashboa
 
 ### Each zone (one per AC head)
 
+Each zone screen suggests the next AC head you haven't added yet, named after its area. If the head is assigned to an area, it also suggests:
+- the room's temperature and humidity sensors: sensors in that area that belong to a physical device other than the head itself;
+- the schedule whose name contains the room name, e.g. *Target Bedroom Temp* for *Bedroom*.
+
+A suggestion is left blank if more than one sensor or schedule fits. Assigning your room sensors to the same area as the head is the easiest way to get these prefilled.
+
 | Field | Pick | Notes |
 | --- | --- | --- |
 | **Zone name** | A short room name, e.g. *Living Room*. | Becomes the zone id (`living_room`) used in entity names and in the `ac_optimiser.nudge` action. |

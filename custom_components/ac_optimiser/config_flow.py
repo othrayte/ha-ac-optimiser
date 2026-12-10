@@ -49,7 +49,7 @@ from .const import (
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
 )
-from .suggest import async_energy_preferences, suggestions_from_energy
+from .suggest import async_energy_preferences, suggestions_from_energy, zone_suggestions
 
 
 def _entity(domain: str | list[str], device_class: str | None = None, multiple: bool = False) -> selector.EntitySelector:
@@ -127,9 +127,11 @@ class AcOptimiserConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(slugify(data[CONF_NAME]))
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(title=data[CONF_NAME], data=data, options=dict(DEFAULT_OPTIONS))
+        # Suggest the next unused head and the sensors/schedule in its area; on an error, keep what was entered.
+        suggested = user_input or zone_suggestions(self.hass, [z[CONF_CLIMATE] for z in self._zones])
         return self.async_show_form(
             step_id="zone",
-            data_schema=ZONE_SCHEMA,
+            data_schema=self.add_suggested_values_to_schema(ZONE_SCHEMA, suggested),
             errors=errors,
             description_placeholders={"count": str(len(self._zones) + 1)},
         )

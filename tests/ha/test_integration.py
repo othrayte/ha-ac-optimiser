@@ -267,3 +267,58 @@ async def test_setup_form_without_energy_dashboard(hass: HomeAssistant, world) -
     assert not any(
         isinstance(getattr(k, "description", None), dict) and "suggested_value" in k.description for k in result["data_schema"].schema
     )
+
+
+async def test_zone_form_suggests_head_sensors_and_schedule_by_area(hass: HomeAssistant, world) -> None:
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    src = MockConfigEntry(domain="test_src")
+    src.add_to_hass(hass)
+    areg, dreg, ereg = ar.async_get(hass), dr.async_get(hass), er.async_get(hass)
+
+    def device(name: str, area: str) -> str:
+        return dreg.async_get_or_create(
+            config_entry_id=src.entry_id, identifiers={("test_src", name)}, name=name, suggested_area=area
+        ).id
+
+    def entity(domain: str, uid: str, device_id: str | None, state: str, attrs: dict, area_id: str | None = None) -> str:
+        e = ereg.async_get_or_create(domain, "test_src", uid, suggested_object_id=uid, device_id=device_id)
+        if area_id:
+            ereg.async_update_entity(e.entity_id, area_id=area_id)
+        hass.states.async_set(e.entity_id, state, attrs)
+        return e.entity_id
+
+    study = areg.async_create("Study")
+    nursery = areg.async_create("Nursery")
+    head_s, head_n = device("Study head", "Study"), device("Nursery head", "Nursery")
+    sens_s, sens_n = device("Study multisensor", "Study"), device("Nursery multisensor", "Nursery")
+    cl_s = entity("climate", "study_ac", head_s, "off", {})
+    cl_n = entity("climate", "nursery_ac", head_n, "off", {})
+    t_s = entity("sensor", "study_temp", sens_s, "20", {"device_class": "temperature"})
+    h_s = entity("sensor", "study_hum", sens_s, "50", {"device_class": "humidity"})
+    t_n = entity("sensor", "nursery_temp", sens_n, "20", {"device_class": "temperature"})
+    # Not room sensors: the head's own reading, and a device-less template in the area.
+    entity("sensor", "study_head_temp", head_s, "22", {"device_class": "temperature"})
+    entity("sensor", "study_target", None, "21", {"device_class": "temperature"}, area_id=study.id)
+    hass.states.async_set("schedule.target_nursery_temp", "on", {"friendly_name": "Target Nursery Temp"})
+    hass.states.async_set("schedule.target_house_temp", "on", {"friendly_name": "Target House Temp"})
+
+    def suggested(result) -> dict:
+        return {
+            str(k): k.description["suggested_value"]
+            for k in result["data_schema"].schema
+            if isinstance(getattr(k, "description", None), dict) and "suggested_value" in k.description
+        }
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(GLOBAL))
+    first = suggested(result)
+    assert first == {"climate": cl_n, "name": "Nursery", "room_temp": t_n, "schedule": "schedule.target_nursery_temp"}
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {k: v for k, v in first.items()} | {"weight": 1.0, "add_another": True}
+    )
+    second = suggested(result)
+    assert second == {"climate": cl_s, "name": "Study", "room_temp": t_s, "room_humidity": h_s}
+    assert study.id and nursery.id
