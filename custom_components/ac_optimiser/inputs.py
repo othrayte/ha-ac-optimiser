@@ -207,5 +207,6 @@ def parse_forecast(raw: list[dict[str, Any]], now: datetime) -> list[WeatherPoin
 
 
 def zones(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Zones from a flat config dict (the replay tool's format)."""
     return list(cfg.get(CONF_ZONES, []))
 

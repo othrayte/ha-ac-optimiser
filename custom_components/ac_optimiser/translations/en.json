@@ -34,6 +34,27 @@
           "weight": "Priority weight when zones disagree",
           "add_another": "Add another zone after this one"
         }
+      },
+      "reconfigure": {
+        "title": "Change shared inputs",
+        "description": "Change the shared inputs. AC heads are changed separately, from each zone on the integration page.",
+        "data": {
+          "name": "Name",
+          "weather": "Weather entity (hourly forecast)",
+          "outdoor_temp": "Outdoor temperature sensor (optional, overrides the weather entity)",
+          "presence": "Presence entities (home if any is home/on, or a zone with people in it)",
+          "arriving": "'Arriving soon' entity (timer active or on = restore full comfort)",
+          "grid_power": "Grid power sensor",
+          "grid_invert": "Grid sensor is positive when exporting",
+          "pv_power": "Solar (PV) power sensor",
+          "battery_soc": "Battery state of charge",
+          "battery_charge_power": "Battery charging power",
+          "battery_discharge_power": "Battery discharging power",
+          "ac_power": "AC power sensor (whole system)",
+          "import_price": "Import (general) price sensor",
+          "feed_in_price": "Feed-in price sensor (positive = you are paid)",
+          "feed_in_forecast": "Feed-in price forecast sensor (Amber 'forecasts' attribute)"
+        }
       }
     },
     "error": {
@@ -41,7 +62,8 @@
       "duplicate_climate": "That AC head is already used by another zone."
     },
     "abort": {
-      "already_configured": "An optimiser with this name already exists."
+      "already_configured": "An optimiser with this name already exists.",
+      "reconfigure_successful": "Saved. The optimiser has reloaded with the new inputs."
     }
   },
   "options": {
@@ -82,16 +104,16 @@
         "name": "Marginal energy price"
       },
       "proposed_setpoint": {
-        "name": "{zone} proposed setpoint"
+        "name": "Proposed setpoint"
       },
       "comfort_target": {
-        "name": "{zone} comfort target"
+        "name": "Comfort target"
       },
       "drift_3h": {
-        "name": "{zone} in 3 h without AC"
+        "name": "In 3 h without AC"
       },
       "head_bias": {
-        "name": "{zone} head bias"
+        "name": "Head bias"
       },
       "potential_energy_savings": {
         "name": "Potential energy savings"
@@ -103,37 +125,37 @@
         "name": "Optimiser twin AC power"
       },
       "band_low": {
-        "name": "{zone} band low"
+        "name": "Band low"
       },
       "band_high": {
-        "name": "{zone} band high"
+        "name": "Band high"
       },
       "twin_temperature": {
-        "name": "{zone} optimiser twin temperature"
+        "name": "Optimiser twin temperature"
       },
       "heat_loss_time_constant": {
-        "name": "{zone} heat loss time constant"
+        "name": "Heat loss time constant"
       },
       "sun_gain": {
-        "name": "{zone} sun gain"
+        "name": "Sun gain"
       },
       "heating_effect": {
-        "name": "{zone} heating effect"
+        "name": "Heating effect"
       },
       "cooling_effect": {
-        "name": "{zone} cooling effect"
+        "name": "Cooling effect"
       },
       "model_error": {
-        "name": "{zone} model error"
+        "name": "Model error"
       },
       "prediction_error_1h": {
-        "name": "{zone} 1 h prediction error"
+        "name": "1 h prediction error"
       },
       "heat_setpoint_bias": {
-        "name": "{zone} heat setpoint bias"
+        "name": "Heat setpoint bias"
       },
       "cool_setpoint_bias": {
-        "name": "{zone} cool setpoint bias"
+        "name": "Cool setpoint bias"
       }
     },
     "switch": {
@@ -143,13 +165,13 @@
     },
     "button": {
       "nudge_warmer": {
-        "name": "{zone} warmer"
+        "name": "Warmer"
       },
       "nudge_cooler": {
-        "name": "{zone} cooler"
+        "name": "Cooler"
       },
       "clear_zone_nudges": {
-        "name": "{zone} clear nudges"
+        "name": "Clear nudges"
       },
       "clear_nudges": {
         "name": "Clear all nudges"
@@ -193,6 +215,48 @@
           "name": "Optimiser",
           "description": "Which AC Optimiser entry (defaults to the first)."
         }
+      }
+    }
+  },
+  "config_subentries": {
+    "zone": {
+      "entry_type": "Zone",
+      "initiate_flow": {
+        "user": "Add zone",
+        "reconfigure": "Change zone"
+      },
+      "step": {
+        "user": {
+          "title": "Add zone",
+          "description": "One zone per AC head. Sensors and schedule are suggested from the head's area.",
+          "data": {
+            "name": "Zone name",
+            "climate": "AC head (climate entity)",
+            "room_temp": "Room temperature sensor",
+            "room_humidity": "Room humidity sensor",
+            "schedule": "Comfort schedule (schedule helper with min/max data)",
+            "weight": "Priority weight when zones disagree"
+          }
+        },
+        "reconfigure": {
+          "title": "Change zone",
+          "description": "Renaming a zone keeps its entity ids and history.",
+          "data": {
+            "name": "Zone name",
+            "climate": "AC head (climate entity)",
+            "room_temp": "Room temperature sensor",
+            "room_humidity": "Room humidity sensor",
+            "schedule": "Comfort schedule (schedule helper with min/max data)",
+            "weight": "Priority weight when zones disagree"
+          }
+        }
+      },
+      "error": {
+        "duplicate_zone": "A zone with this name already exists.",
+        "duplicate_climate": "That AC head is already used by another zone."
+      },
+      "abort": {
+        "reconfigure_successful": "Zone saved. The optimiser has reloaded."
       }
     }
   }

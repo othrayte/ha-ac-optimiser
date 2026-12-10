@@ -14,15 +14,15 @@ from .entity import AcOptimiserEntity
 
 async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     coord = entry.runtime_data
-    entities: list[ButtonEntity] = [ClearNudgesButton(coord, None, None)]
+    async_add_entities([ClearNudgesButton(coord, None, None)])
     for z in coord.zone_cfgs:
         zid, name = z[CONF_ZONE_ID], z[CONF_ZONE_NAME]
-        entities += [
+        entities: list[ButtonEntity] = [
             NudgeButton(coord, zid, name, +1.0),
             NudgeButton(coord, zid, name, -1.0),
             ClearNudgesButton(coord, zid, name),
         ]
-    async_add_entities(entities)
+        async_add_entities(entities, config_subentry_id=coord.zone_subentry[zid])
 
 
 class NudgeButton(AcOptimiserEntity, ButtonEntity):

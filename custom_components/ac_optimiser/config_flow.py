@@ -1,11 +1,23 @@
-"""Config flow: pick the entities once, add one zone per AC head."""
+"""Config flow: pick the shared entities, then one zone (config subentry) per AC head.
+
+Each zone is its own subentry so it shows up as its own device and can be added,
+reconfigured or removed later without touching the rest of the setup.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryData,
+    ConfigSubentryFlow,
+    OptionsFlow,
+    SubentryFlowResult,
+)
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
@@ -34,7 +46,6 @@ from .const import (
     CONF_WEIGHT,
     CONF_ZONE_ID,
     CONF_ZONE_NAME,
-    CONF_ZONES,
     DEFAULT_OPTIONS,
     DOMAIN,
     OPT_AC_STANDBY_W,
@@ -48,6 +59,7 @@ from .const import (
     OPT_NUDGE_HOURS,
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
+    SUBENTRY_ZONE,
 )
 from .suggest import async_energy_preferences, suggestions_from_energy, zone_suggestions
 
@@ -89,13 +101,27 @@ ZONE_SCHEMA = vol.Schema(
         vol.Optional(CONF_WEIGHT, default=1.0): selector.NumberSelector(
             selector.NumberSelectorConfig(min=0.1, max=5, step=0.1, mode=selector.NumberSelectorMode.BOX)
         ),
-        vol.Optional(CONF_ADD_ANOTHER, default=False): bool,
     }
 )
+FIRST_ZONE_SCHEMA = ZONE_SCHEMA.extend({vol.Optional(CONF_ADD_ANOTHER, default=False): bool})
+
+
+def _zone_error(zone: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, str]:
+    """Zone names (their ids) and AC heads must be unique across the entry."""
+    if any(z[CONF_ZONE_ID] == zone[CONF_ZONE_ID] for z in others):
+        return {CONF_ZONE_NAME: "duplicate_zone"}
+    if any(z[CONF_CLIMATE] == zone[CONF_CLIMATE] for z in others):
+        return {CONF_CLIMATE: "duplicate_climate"}
+    return {}
+
+
+def _zones_of(entry: ConfigEntry, skip: str | None = None) -> list[dict[str, Any]]:
+    return [dict(s.data) for sid, s in entry.subentries.items() if s.subentry_type == SUBENTRY_ZONE and sid != skip]
 
 
 class AcOptimiserConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+    MINOR_VERSION = 2  # 1.2: zones moved from entry.data["zones"] into subentries
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
@@ -115,31 +141,80 @@ class AcOptimiserConfigFlow(ConfigFlow, domain=DOMAIN):
             zone = dict(user_input)
             add_another = zone.pop(CONF_ADD_ANOTHER, False)
             zone[CONF_ZONE_ID] = slugify(zone[CONF_ZONE_NAME])
-            if any(z[CONF_ZONE_ID] == zone[CONF_ZONE_ID] for z in self._zones):
-                errors[CONF_ZONE_NAME] = "duplicate_zone"
-            elif any(z[CONF_CLIMATE] == zone[CONF_CLIMATE] for z in self._zones):
-                errors[CONF_CLIMATE] = "duplicate_climate"
-            else:
+            errors = _zone_error(zone, self._zones)
+            if not errors:
                 self._zones.append(zone)
                 if add_another:
                     return await self.async_step_zone()
-                data = {**self._data, CONF_ZONES: self._zones}
-                await self.async_set_unique_id(slugify(data[CONF_NAME]))
+                await self.async_set_unique_id(slugify(self._data[CONF_NAME]))
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=data[CONF_NAME], data=data, options=dict(DEFAULT_OPTIONS))
+                return self.async_create_entry(
+                    title=self._data[CONF_NAME],
+                    data=self._data,
+                    options=dict(DEFAULT_OPTIONS),
+                    subentries=[
+                        ConfigSubentryData(data=z, subentry_type=SUBENTRY_ZONE, title=z[CONF_ZONE_NAME], unique_id=z[CONF_ZONE_ID])
+                        for z in self._zones
+                    ],
+                )
         # Suggest the next unused head and the sensors/schedule in its area; on an error, keep what was entered.
         suggested = user_input or zone_suggestions(self.hass, [z[CONF_CLIMATE] for z in self._zones])
         return self.async_show_form(
             step_id="zone",
-            data_schema=self.add_suggested_values_to_schema(ZONE_SCHEMA, suggested),
+            data_schema=self.add_suggested_values_to_schema(FIRST_ZONE_SCHEMA, suggested),
             errors=errors,
             description_placeholders={"count": str(len(self._zones) + 1)},
         )
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Change the shared inputs in place (zones have their own reconfigure)."""
+        entry = self._get_reconfigure_entry()
+        if user_input is not None:
+            return self.async_update_and_abort(entry, title=user_input[CONF_NAME], data=user_input)
+        current = {CONF_NAME: entry.title, **entry.data}
+        return self.async_show_form(step_id="reconfigure", data_schema=self.add_suggested_values_to_schema(GLOBAL_SCHEMA, current))
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
+        return {SUBENTRY_ZONE: ZoneSubentryFlow}
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowHandler:
         return OptionsFlowHandler()
+
+
+class ZoneSubentryFlow(ConfigSubentryFlow):
+    """Add or change one AC head. The zone id is fixed once created so entity ids and history stay put."""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        entry = self._get_entry()
+        others = _zones_of(entry)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            zone = {**user_input, CONF_ZONE_ID: slugify(user_input[CONF_ZONE_NAME])}
+            errors = _zone_error(zone, others)
+            if not errors:
+                return self.async_create_entry(title=zone[CONF_ZONE_NAME], data=zone, unique_id=zone[CONF_ZONE_ID])
+        suggested = user_input or zone_suggestions(self.hass, [z[CONF_CLIMATE] for z in others])
+        return self.async_show_form(step_id="user", data_schema=self.add_suggested_values_to_schema(ZONE_SCHEMA, suggested), errors=errors)
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        entry = self._get_entry()
+        subentry = self._get_reconfigure_subentry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            zone = {**user_input, CONF_ZONE_ID: subentry.data[CONF_ZONE_ID]}
+            others = _zones_of(entry, skip=subentry.subentry_id)
+            # The id stays the same, but the new name must not collide with another zone's.
+            errors = _zone_error({**zone, CONF_ZONE_ID: slugify(zone[CONF_ZONE_NAME])}, others)
+            if not errors:
+                return self.async_update_and_abort(entry, subentry, title=zone[CONF_ZONE_NAME], data=zone)
+        suggested = user_input or dict(subentry.data)
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=self.add_suggested_values_to_schema(ZONE_SCHEMA, suggested), errors=errors
+        )
 
 
 def _num(minimum: float, maximum: float, step: float, unit: str | None = None) -> selector.NumberSelector:
@@ -149,7 +224,9 @@ def _num(minimum: float, maximum: float, step: float, unit: str | None = None) -
     return selector.NumberSelector(selector.NumberSelectorConfig(**cfg))
 
 
-class OptionsFlowHandler(OptionsFlowWithReload):
+class OptionsFlowHandler(OptionsFlow):
+    """Tuning knobs. Saving reloads the entry via the update listener in __init__."""
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(data=user_input)

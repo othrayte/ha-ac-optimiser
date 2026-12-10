@@ -23,7 +23,7 @@ On the "AC Optimiser" device:
 - `sensor.ac_optimiser_decision`: a one-line headline. Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it.
 - `sensor.ac_optimiser_proposed_mode`: `off` / `heat` / `cool` / `dry`.
 - `sensor.ac_optimiser_marginal_energy_price`: $/kWh for the next kWh of AC, plus a category and an explanation.
-- Per zone:
+- Per zone, on its own device (e.g. "AC Optimiser Bedroom"):
   - `…_proposed_setpoint`
   - `…_comfort_target`: band, nudges and next schedule change
   - `…_in_3_h_without_ac`: learned drift prediction, model parameters and fit
@@ -94,7 +94,7 @@ The icon shows once the integration is installed.
 - **Shared inputs**, asked once.
 - **One zone per AC head.** Tick *Add another zone after this one* until every head is added.
 
-Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it only makes the proposals or the learning worse. To change entities later, remove the integration and add it again. Learned models are kept per climate entity, so nothing is lost.
+Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it only makes the proposals or the learning worse. You can change any of it later without removing the integration (see [Changing things later](#changing-things-later)).
 
 ## Setting it up: what to pick
 
@@ -171,6 +171,20 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 | Nudge duration | 3 h | Default length of the warmer/cooler buttons and of the nudge action when no duration is given. |
 | AC standby power | 60 W | Below this the compressor counts as off. Set it a little above what your AC meter reads when every head is off. |
 
+### Changing things later
+
+On Settings → Devices & services → **AC Optimiser**:
+
+- **Shared inputs:** ⋮ next to the entry → **Reconfigure**. The form opens with your current picks.
+- **A zone:** each AC head is listed under the entry as its own zone. Use its ⋮ → **Reconfigure** to change the head, sensors, schedule, weight or name. The zone id and entity ids stay the same when you rename it, so history and graphs carry on.
+- **Add a zone:** **Add zone** on the integration page. It suggests the next head you haven't added yet.
+- **Remove a zone:** its ⋮ → **Delete**. Only that zone's entities go.
+- **Options:** the **Configure** button, as above.
+
+Every change reloads the optimiser straight away. Learned models are stored per AC head (climate entity), so they survive all of the above, including removing and re-adding a zone.
+
+Upgrading from 0.1.3 or earlier moves your zones into this layout automatically. Entity ids, history and learned models are kept. The zone entities move from the main device onto one device per zone.
+
 ### After setup
 
 - Watch `sensor.ac_optimiser_decision`. Its attributes show each zone's plan, the reasons, and whether the proposal matches what the AC is actually doing.
@@ -180,8 +194,6 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 ## Offline replay / backtest
 
 `tools/replay.example.json` shows the shape of the replay config. Copy it to `data/replay.local.json` (gitignored) and fill in your own entity ids and location.
-
-## Offline replay / backtest
 
 ```bash
 python -m venv .venv && .venv/bin/pip install pytest-homeassistant-custom-component  # tests only

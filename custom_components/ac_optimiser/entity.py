@@ -17,12 +17,21 @@ class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
         entry = coordinator.config_entry
         self.zone_id = zone_id
         self._attr_unique_id = f"{entry.entry_id}_{zone_id + '_' if zone_id else ''}{key}"
-        if zone_name:
-            self._attr_translation_placeholders = {"zone": zone_name}
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=entry.title,
-            manufacturer="AC Optimiser",
-            model="Shadow mode",
-            sw_version=VERSION,
-        )
+        if zone_id:
+            # One device per AC head, hanging off the optimiser device.
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, f"{entry.entry_id}_{zone_id}")},
+                name=f"{entry.title} {zone_name or zone_id}",
+                manufacturer="AC Optimiser",
+                model="Zone",
+                sw_version=VERSION,
+                via_device=(DOMAIN, entry.entry_id),
+            )
+        else:
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, entry.entry_id)},
+                name=entry.title,
+                manufacturer="AC Optimiser",
+                model="Shadow mode",
+                sw_version=VERSION,
+            )

@@ -5,8 +5,10 @@ v0.1 runs in shadow mode: it learns and proposes, it never commands the AC.
 
 from __future__ import annotations
 
+import logging
+
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
@@ -18,14 +20,18 @@ from .const import (
     ATTR_HOURS,
     ATTR_ZONE,
     CONF_ZONE_ID,
+    CONF_ZONE_NAME,
+    CONF_ZONES,
     DEFAULT_OPTIONS,
     DOMAIN,
     OPT_NUDGE_HOURS,
     SERVICE_CLEAR_NUDGES,
     SERVICE_NUDGE,
+    SUBENTRY_ZONE,
 )
 from .coordinator import AcOptimiserCoordinator
 
+_LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.BUTTON]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -97,6 +103,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Reconfigure, options and zone add/change/remove all land here: rebuild with the new settings.
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    return True
+
+
+async def _async_reload(hass: HomeAssistant, entry: AcOptimiserConfigEntry) -> None:
+    hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """1.1 -> 1.2: move the zone list out of entry.data into one subentry per AC head.
+
+    Zone ids are kept, so entity unique ids (and with them entity ids, history and
+    learned models) carry over; the entities just move onto a device per zone.
+    """
+    if entry.version > 1:
+        return False
+    if entry.minor_version < 2:
+        data = dict(entry.data)
+        for zone in data.pop(CONF_ZONES, []):
+            hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(data=zone, subentry_type=SUBENTRY_ZONE, title=zone[CONF_ZONE_NAME], unique_id=zone[CONF_ZONE_ID]),
+            )
+        hass.config_entries.async_update_entry(entry, data=data, minor_version=2)
+        _LOGGER.info("Migrated %s to one subentry per zone", entry.title)
     return True
 
 

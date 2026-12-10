@@ -40,6 +40,7 @@ from .const import (
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
     SCHEDULE_REFRESH,
+    SUBENTRY_ZONE,
     UPDATE_INTERVAL,
 )
 from .core.comfort import ComfortSettings
@@ -58,7 +59,10 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=UPDATE_INTERVAL)
         self.cfg = dict(entry.data)
-        self.zone_cfgs = inputs.zones(self.cfg)
+        # One subentry per AC head; zone_id -> subentry_id lets platforms attach entities to the right device.
+        zone_subs = [s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_ZONE]
+        self.zone_cfgs = [dict(s.data) for s in zone_subs]
+        self.zone_subentry = {s.data[CONF_ZONE_ID]: s.subentry_id for s in zone_subs}
         opts = {**DEFAULT_OPTIONS, **entry.options}
         self.engine = Engine([z[CONF_ZONE_ID] for z in self.zone_cfgs], self._settings(opts))
         self._models_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, MODELS_KEY)

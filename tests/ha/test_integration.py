@@ -106,14 +106,27 @@ async def test_config_flow_two_zones(hass: HomeAssistant, world) -> None:
     z2 = {k: v for k, v in ZONES[1].items() if k != "zone_id"} | {"add_another": False}
     result = await hass.config_entries.flow.async_configure(result["flow_id"], z2)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    data = result["data"]
-    assert [z["zone_id"] for z in data["zones"]] == ["living_room", "bedroom"]
+    assert "zones" not in result["data"]
+    entry = result["result"]
+    assert [(s.subentry_type, s.unique_id, s.title) for s in entry.subentries.values()] == [
+        ("zone", "living_room", "Living Room"), ("zone", "bedroom", "Bedroom")]
     await hass.async_block_till_done()
     assert hass.states.get("sensor.ac_optimiser_decision") is not None
+    assert hass.states.get("sensor.ac_optimiser_bedroom_comfort_target") is not None
+
+
+def _zone_subentries(zones: list[dict[str, Any]] = ZONES) -> list[config_entries.ConfigSubentryData]:
+    return [
+        config_entries.ConfigSubentryData(data=z, subentry_type="zone", title=z["name"], unique_id=z["zone_id"])
+        for z in zones
+    ]
 
 
 async def _setup(hass: HomeAssistant) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, title="AC Optimiser", data={**GLOBAL, "zones": ZONES}, options=dict(DEFAULT_OPTIONS), unique_id="ac_optimiser")
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="AC Optimiser", data=dict(GLOBAL), options=dict(DEFAULT_OPTIONS), unique_id="ac_optimiser",
+        version=1, minor_version=2, subentries_data=_zone_subentries(),
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -355,3 +368,95 @@ async def test_learning_and_savings_sensors_and_dashboard(hass: HomeAssistant, w
     assert [v["title"] for v in views] == ["Overview", "Learning"]
     all_entities = str(resp["dashboard"])
     assert "None" not in all_entities
+
+
+def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:
+    """(subentry id, device name) an entity is attached to."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    ent = er.async_get(hass).async_get(entity_id)
+    return ent.config_subentry_id, dr.async_get(hass).async_get(ent.device_id).name
+
+
+async def test_migrates_zone_list_to_subentries_keeping_entity_ids(hass: HomeAssistant, world, hass_storage) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    old = MockConfigEntry(
+        domain=DOMAIN, title="AC Optimiser", data={**GLOBAL, "zones": ZONES}, options=dict(DEFAULT_OPTIONS),
+        unique_id="ac_optimiser", version=1, minor_version=1,
+    )
+    old.add_to_hass(hass)
+    # An entity the user renamed under the old layout keeps its id after migration.
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{old.entry_id}_bedroom_comfort_target", config_entry=old, suggested_object_id="my_bedroom_target"
+    )
+    assert await hass.config_entries.async_setup(old.entry_id)
+    await hass.async_block_till_done()
+
+    assert old.minor_version == 2 and "zones" not in old.data
+    subs = {s.unique_id: s for s in old.subentries.values()}
+    assert set(subs) == {"living_room", "bedroom"} and subs["bedroom"].data["climate"] == "climate.bedroom"
+    assert hass.states.get("sensor.my_bedroom_target") is not None
+    assert hass.states.get("sensor.ac_optimiser_bedroom_comfort_target") is None
+    assert _zone_of(hass, "sensor.my_bedroom_target") == (subs["bedroom"].subentry_id, "AC Optimiser Bedroom")
+    assert _zone_of(hass, "button.ac_optimiser_living_room_warmer") == (subs["living_room"].subentry_id, "AC Optimiser Living Room")
+
+
+async def test_reconfigure_shared_inputs(hass: HomeAssistant, world) -> None:
+    entry = await _setup(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "reconfigure"
+    # Current values are pre-filled.
+    schema = {str(k): k.description for k in result["data_schema"].schema}
+    assert schema["grid_power"]["suggested_value"] == "sensor.mains"
+    new = {k: v for k, v in GLOBAL.items() if k != "grid_power"} | {"weather": "weather.other"}
+    hass.states.async_set("weather.other", "sunny", {"temperature": 30})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], new)
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.data["weather"] == "weather.other" and "grid_power" not in entry.data
+    assert entry.runtime_data.cfg["weather"] == "weather.other"  # reloaded with the new inputs
+    assert len(entry.subentries) == 2
+
+
+async def test_add_change_and_remove_zone(hass: HomeAssistant, world) -> None:
+    entry = await _setup(hass)
+    hass.states.async_set("climate.study", "off", {"current_temperature": 19})
+    hass.states.async_set("sensor.study_temp", "19.5", {"unit_of_measurement": "°C"})
+
+    # Add
+    result = await hass.config_entries.subentries.async_init((entry.entry_id, "zone"), context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "user"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Study", "climate": "climate.bedroom", "room_temp": "sensor.study_temp"})
+    assert result["errors"] == {"climate": "duplicate_climate"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Study", "climate": "climate.study", "room_temp": "sensor.study_temp"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert [z["zone_id"] for z in entry.runtime_data.zone_cfgs] == ["living_room", "bedroom", "study"]
+    study = next(s for s in entry.subentries.values() if s.unique_id == "study")
+    assert _zone_of(hass, "sensor.ac_optimiser_study_proposed_setpoint") == (study.subentry_id, "AC Optimiser Study")
+
+    # Change: rename and swap the sensor; the zone id and entity ids stay.
+    result = await entry.start_subentry_reconfigure_flow(hass, study.subentry_id)
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "reconfigure"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Bedroom", "climate": "climate.study", "room_temp": "sensor.lr_temp"})
+    assert result["errors"] == {"name": "duplicate_zone"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Office", "climate": "climate.study", "room_temp": "sensor.lr_temp", "weight": 2.0})
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    zone = next(z for z in entry.runtime_data.zone_cfgs if z["zone_id"] == "study")
+    assert zone["name"] == "Office" and zone["room_temp"] == "sensor.lr_temp"
+    assert entry.runtime_data.engine.settings.decision.weights["study"] == 2.0
+    assert _zone_of(hass, "sensor.ac_optimiser_study_proposed_setpoint") == (study.subentry_id, "AC Optimiser Office")
+
+    # Remove: its entities go, the others stay.
+    assert hass.config_entries.async_remove_subentry(entry, study.subentry_id)
+    await hass.async_block_till_done()
+    assert [z["zone_id"] for z in entry.runtime_data.zone_cfgs] == ["living_room", "bedroom"]
+    assert hass.states.get("sensor.ac_optimiser_study_proposed_setpoint") is None
+    assert hass.states.get("sensor.ac_optimiser_bedroom_comfort_target") is not None

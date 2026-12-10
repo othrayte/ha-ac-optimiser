@@ -28,16 +28,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
         PotentialSavingsSensor(coord, "potential_cost_savings", currency, SensorDeviceClass.MONETARY),
         _twin_power_sensor(hass, coord),
     ]
+    async_add_entities(entities)
     for z in coord.zone_cfgs:
         zid, name = z[CONF_ZONE_ID], z[CONF_ZONE_NAME]
-        entities += [
-            ProposedSetpointSensor(coord, zid, name),
-            ComfortTargetSensor(coord, zid, name),
-            DriftSensor(coord, zid, name),
-            HeadModelSensor(coord, zid, name),
-            *_zone_value_sensors(coord, zid, name),
-        ]
-    async_add_entities(entities)
+        async_add_entities(
+            [
+                ProposedSetpointSensor(coord, zid, name),
+                ComfortTargetSensor(coord, zid, name),
+                DriftSensor(coord, zid, name),
+                HeadModelSensor(coord, zid, name),
+                *_zone_value_sensors(coord, zid, name),
+            ],
+            config_subentry_id=coord.zone_subentry[zid],
+        )
 
 
 def _twin_power_sensor(hass: HomeAssistant, coord: AcOptimiserCoordinator) -> SensorEntity:

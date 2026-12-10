@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "ac_optimiser"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 UPDATE_INTERVAL = timedelta(minutes=5)
 FORECAST_REFRESH = timedelta(minutes=30)
@@ -26,7 +26,8 @@ CONF_AC_POWER = "ac_power"
 CONF_IMPORT_PRICE = "import_price"
 CONF_FEED_IN_PRICE = "feed_in_price"
 CONF_FEED_IN_FORECAST = "feed_in_forecast"
-CONF_ZONES = "zones"
+CONF_ZONES = "zones"  # pre-1.2 entries kept zones in entry.data; now one subentry each
+SUBENTRY_ZONE = "zone"
 
 # Zone keys
 CONF_ZONE_NAME = "name"
