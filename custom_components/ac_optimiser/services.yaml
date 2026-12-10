@@ -27,9 +27,3 @@ clear_nudges:
       example: bedroom
       selector:
         text:
-get_dashboard:
-  fields:
-    config_entry_id:
-      selector:
-        config_entry:
-          integration: ac_optimiser

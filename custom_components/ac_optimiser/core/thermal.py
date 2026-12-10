@@ -145,6 +145,9 @@ class ThermalLearner:
     window: timedelta = timedelta(minutes=30)
     max_gap: timedelta = timedelta(minutes=12)
     _buffer: list[Observation] = field(default_factory=list)
+    # Recent training samples as [predicted °C/h, actual °C/h, "off"|"heat"|"cool"], for the model report.
+    recent: list[list[Any]] = field(default_factory=list)
+    keep_recent: int = 400
 
     def observe(self, obs: Observation | None) -> float | None:
         """Add an observation (None = invalid/unusable instant). Returns error if a sample was learned."""
@@ -165,5 +168,7 @@ class ThermalLearner:
         }
         y = (buf[-1].room - buf[0].room) / hours
         err = self.model.update(ThermalModel.features(avg), y)
+        mode = "heat" if avg["heat_kw"] > 0.05 else "cool" if avg["cool_kw"] > 0.05 else "off"
+        self.recent = [*self.recent[-(self.keep_recent - 1) :], [round(y - err, 3), round(y, 3), mode]]
         self._buffer = [obs]
         return err

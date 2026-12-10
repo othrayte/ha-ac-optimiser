@@ -39,12 +39,27 @@ class EngineSettings:
     decision: DecisionSettings = field(default_factory=DecisionSettings)
 
 
+HEAD_SAMPLES = 60  # per head state
+
+
 @dataclass
 class ZoneModels:
     thermal: ThermalLearner = field(default_factory=ThermalLearner)
     setpoint: SetpointLearner = field(default_factory=SetpointLearner)
     lag: LagModel = field(default_factory=LagModel)
     typical_kw: float = 1.0  # electrical kW this head draws when running (EWMA)
+    # Room minus head reading, sampled every 30 min per head state, for the model report.
+    head_samples: dict[str, list[float]] = field(default_factory=dict)
+    head_sampled_at: datetime | None = None
+
+    def note_head(self, when: datetime, state: str, head_temp: float | None, room: float | None) -> None:
+        if head_temp is None or room is None:
+            return
+        if self.head_sampled_at is not None and when - self.head_sampled_at < timedelta(minutes=30):
+            return
+        self.head_sampled_at = when
+        samples = self.head_samples.setdefault(state, [])
+        self.head_samples[state] = [*samples[-(HEAD_SAMPLES - 1) :], round(room - head_temp, 2)]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -52,16 +67,21 @@ class ZoneModels:
             "setpoint": self.setpoint.as_dict(),
             "lag": self.lag.as_dict(),
             "typical_kw": self.typical_kw,
+            "fit": self.thermal.recent,
+            "head_samples": self.head_samples,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ZoneModels:
         data = data or {}
+        fit = [r for r in data.get("fit") or [] if isinstance(r, list) and len(r) == 3]
+        heads = {str(k): [float(x) for x in v][-HEAD_SAMPLES:] for k, v in (data.get("head_samples") or {}).items() if isinstance(v, list)}
         return cls(
-            thermal=ThermalLearner(model=ThermalModel.from_dict(data.get("thermal"))),
+            thermal=ThermalLearner(model=ThermalModel.from_dict(data.get("thermal")), recent=fit),
             setpoint=SetpointLearner.from_dict(data.get("setpoint")),
             lag=LagModel.from_dict(data.get("lag")),
             typical_kw=float(data.get("typical_kw", 1.0)),
+            head_samples=heads,
         )
 
 
@@ -475,6 +495,7 @@ class Engine:
             models = self.models[z.zone_id]
             state = self._lag_state(z, snap)
             models.lag.observe(snap.time, state, z.head.head_temp, z.room_temp)
+            models.note_head(snap.time, state, z.head.head_temp, z.room_temp)
             head_active = (z.head.hvac_mode or "off") in ACTIVE_MODES
             models.setpoint.observe(snap.time, z.head.hvac_mode, z.head.setpoint, z.room_temp, head_active and (kw or 0) > 0.05)
 

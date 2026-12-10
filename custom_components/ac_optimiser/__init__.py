@@ -10,12 +10,13 @@ import logging
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
+from . import report
 from .const import (
     ATTR_DELTA,
     ATTR_HOURS,
@@ -32,6 +33,7 @@ from .const import (
     VERSION,
 )
 from .coordinator import AcOptimiserCoordinator
+from .report import REPORT_LINK
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.BUTTON]
@@ -74,28 +76,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             coord.clear_nudges(zone)
             await coord.async_refresh()
 
-    async def get_dashboard(call: ServiceCall) -> ServiceResponse:
-        from homeassistant.util.yaml import dump  # noqa: PLC0415
-
-        from .dashboard import build_dashboard  # noqa: PLC0415
-
-        coords = _coordinators(hass)
-        wanted = call.data.get("config_entry_id")
-        coord = next((c for c in coords if wanted in (None, c.config_entry.entry_id)), None)
-        if coord is None:
-            raise ServiceValidationError("No loaded AC Optimiser entry found")
-        config = build_dashboard(hass, coord)
-        return {"yaml": dump(config), "dashboard": config}
-
     hass.services.async_register(DOMAIN, SERVICE_NUDGE, nudge, schema=NUDGE_SCHEMA)
-    hass.services.async_register(
-        DOMAIN,
-        "get_dashboard",
-        get_dashboard,
-        schema=vol.Schema({vol.Optional("config_entry_id"): cv.string}),
-        supports_response=SupportsResponse.ONLY,
-    )
     hass.services.async_register(DOMAIN, SERVICE_CLEAR_NUDGES, clear, schema=CLEAR_SCHEMA)
+    await report.async_setup(hass)
     return True
 
 
@@ -112,6 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
         manufacturer="AC Optimiser",
         model="Optimiser",
         sw_version=VERSION,
+        configuration_url=REPORT_LINK,
     )
     coordinator.hub_device_id = hub.id
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

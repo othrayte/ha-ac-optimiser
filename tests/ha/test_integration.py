@@ -432,7 +432,7 @@ async def test_zone_form_suggests_head_sensors_and_schedule_by_area(hass: HomeAs
     assert study.id and nursery.id
 
 
-async def test_learning_and_savings_sensors_and_dashboard(hass: HomeAssistant, world) -> None:
+async def test_learning_and_savings_sensors(hass: HomeAssistant, world) -> None:
     await _setup(hass)
     for eid in (
         "sensor.ac_optimiser_potential_energy_savings",
@@ -456,13 +456,27 @@ async def test_learning_and_savings_sensors_and_dashboard(hass: HomeAssistant, w
     assert savings.attributes["basis"].startswith("shadow estimate")
     assert "last_7_days" in savings.attributes
 
-    resp = await hass.services.async_call(DOMAIN, "get_dashboard", {}, blocking=True, return_response=True)
-    assert "sensor.ac_optimiser_living_room_band_low" in resp["yaml"]
-    assert "sensor.lr_temp" in resp["yaml"]
-    views = resp["dashboard"]["views"]
-    assert [v["title"] for v in views] == ["Overview", "Learning"]
-    all_entities = str(resp["dashboard"])
-    assert "None" not in all_entities
+
+
+async def test_model_report_over_websocket(hass: HomeAssistant, world, hass_ws_client) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await _setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/model_report"})
+    msg = await client.receive_json()
+    assert msg["success"], msg
+    [report] = msg["result"]["entries"]
+    assert report["entry_id"] == entry.entry_id
+    assert [z["name"] for z in report["zones"]] == ["Living Room", "Bedroom"]
+    zone = report["zones"][0]
+    for key in ("theta", "sd", "head_offset", "head_samples", "fit", "setpoint_bias", "band"):
+        assert key in zone, key
+    assert set(zone["theta"]) == {"k_out", "k_sun", "k_zone", "k_heat", "k_cool", "bias"}
+    assert zone["band"]["low"] == 19.0
+    # Every device links to the report page.
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert devices and all(d.configuration_url == "homeassistant://ac-optimiser-model" for d in devices)
 
 
 def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:

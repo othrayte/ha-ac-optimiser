@@ -218,16 +218,6 @@
           "description": "Zone id. Leave empty to clear all."
         }
       }
-    },
-    "get_dashboard": {
-      "name": "Get dashboard YAML",
-      "description": "Returns a ready-made dashboard (built-in cards) using this integration's actual entity ids. Paste the 'yaml' value into a new dashboard's raw configuration editor.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Optimiser",
-          "description": "Which AC Optimiser entry (defaults to the first)."
-        }
-      }
     }
   },
   "config_subentries": {

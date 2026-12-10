@@ -84,21 +84,18 @@ The attributes break the estimate down for today, the last 7 and 30 days, and in
 
 **While Active control is on, potential savings stop accumulating.** The "actual" side would then be the optimiser itself, so the difference would only be model noise. Estimated savings under control need a baseline for what your old setup would have used. That's planned (see the roadmap), as separate *estimated savings* sensors.
 
-## Graphs (ready-made dashboard)
+## Model report: what it has learned
 
-1. Go to Developer tools → Actions, run **AC Optimiser: Get dashboard YAML** (`ac_optimiser.get_dashboard`), and copy the `yaml` value from the response.
-2. Go to Settings → Dashboards → Add dashboard → *New dashboard from scratch*, open it, then ⋮ → Edit dashboard → ⋮ → Raw configuration editor. Paste and save.
+Open any AC Optimiser device (Settings → Devices & services → AC Optimiser) and click **Visit**. This opens a page, not in the sidebar, that shows what the thermal model has learned about each room. It is rebuilt from the live model every time you open it.
 
-It uses only built-in cards and your actual entity ids:
-- **Overview:**
-  - the decision and potential savings;
-  - nudge buttons;
-  - per room: the room temperature, the optimiser twin's temperature, the band lines and the proposed setpoint (48 h);
-  - humidity;
-  - what the heads did vs the proposed mode;
-  - actual vs twin AC power alongside the marginal price;
-  - potential savings per day.
-- **Learning:** daily means of every learned parameter over 60 days, so you can watch the model settle.
+1. **The model:** a diagram of what moves each room's temperature. It shows heat lost to outside, sun, the AC per kW, people and appliances, and heat borrowed from the other rooms. Thicker arrows mean stronger effects.
+2. **Balance point:** where each room would settle with the AC off at any outside temperature, at night and on a sunny day, against your current comfort band. Where a line crosses the band, no AC is needed.
+3. **Drift:** how fast each room drifts with the AC off from a starting temperature you pick.
+4. **AC strength:** what 1 kW of heating or cooling does to each room, with how sure the model is.
+5. **Head vs room:** how far each head's own reading is from the room, while idle, cooling and heating. It also shows how far each room settles from its setpoint.
+6. **Trust:** every recent 30-minute sample, comparing predicted and actual change, coloured by what the AC was doing. It shows how much of each room's behaviour the model explains.
+
+On a new install the page shows learning progress until there is enough data.
 
 Every 5-minute cycle is also appended to `<config>/ac_optimiser/samples-YYYY-MM.csv`, which HA backups include. The recorder keeps only about 10 days, so this is the long-term training and backtest record. Learned parameters are kept in `.storage/ac_optimiser.models`, keyed by climate entity, so they survive removing and re-adding the integration.
 
@@ -249,5 +246,4 @@ The replay uses the actual outdoor temperatures and feed-in prices that followed
 
 - **Estimated savings under control:** a baseline for what the previous setup would have used, so savings can be measured while the optimiser is in control.
 - **Learn from history on first start**, so a new install doesn't wait about 3 days for a confident model.
-- **Model report:** a diagnostic page showing what the model has learned about each room.
 - **v0.3, planner:** a 24 h forecast and price planner (dynamic programming over both rooms, sharing one mode). It decides when to pre-condition based on cost, not just to meet a schedule.

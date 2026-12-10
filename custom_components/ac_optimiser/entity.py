@@ -7,6 +7,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, VERSION
 from .coordinator import AcOptimiserCoordinator
+from .report import REPORT_LINK
 
 
 class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
@@ -25,6 +26,7 @@ class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
                 manufacturer="AC Optimiser",
                 model="Zone",
                 sw_version=VERSION,
+                configuration_url=REPORT_LINK,
                 via_device_id=coordinator.hub_device_id,
             )
         else:
@@ -34,4 +36,5 @@ class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
                 manufacturer="AC Optimiser",
                 model="Optimiser",
                 sw_version=VERSION,
+                configuration_url=REPORT_LINK,
             )

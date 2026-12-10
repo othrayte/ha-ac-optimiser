@@ -446,3 +446,24 @@ def test_twin_resyncs_at_midnight_and_pauses_without_model():
     eng.models["lr"].thermal.model.samples = 0
     eng.step(snap(at(0, 5, day=11), [zone("lr", 21.0)], energy=EnergyReading(grid_power=0, ac_power=0)), {"lr": SCHEDULE}, 50)
     assert eng.twin.temps == {}
+
+
+def test_report_evidence_is_kept_and_persisted() -> None:
+    from custom_components.ac_optimiser.core.engine import HEAD_SAMPLES, ZoneModels
+    from custom_components.ac_optimiser.core.thermal import Observation
+
+    m = ZoneModels()
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for i in range(200):
+        when = t0 + timedelta(minutes=5 * i)
+        m.note_head(when, "heat", 24.0, 21.0)  # every 30 min at most
+        m.thermal.observe(Observation(when, 21.0 + i * 0.01, 10.0, 0.0, 21.0, 1.0, 0.0))
+    assert len(m.head_samples["heat"]) == min(HEAD_SAMPLES, 200 * 5 // 30 + 1)
+    assert m.head_samples["heat"][0] == -3.0
+    assert len(m.thermal.recent) > 10 and all(r[2] == "heat" for r in m.thermal.recent)
+    again = ZoneModels.from_dict(m.as_dict())
+    assert again.head_samples == m.head_samples
+    assert again.thermal.recent == m.thermal.recent
+    # Junk in storage is dropped rather than breaking the load.
+    junk = ZoneModels.from_dict({"fit": [[1, 2], "x", [0.1, 0.2, "off"]], "head_samples": {"idle": "nope"}})
+    assert junk.thermal.recent == [[0.1, 0.2, "off"]] and junk.head_samples == {}
