@@ -2,12 +2,12 @@
   "domain": "ac_optimiser",
   "name": "AC Optimiser",
   "after_dependencies": ["schedule", "weather"],
-  "codeowners": [],
+  "codeowners": ["@othrayte"],
   "config_flow": true,
-  "documentation": "https://github.com/OWNER/ha-ac-optimiser",
+  "documentation": "https://github.com/othrayte/ha-ac-optimiser",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/OWNER/ha-ac-optimiser/issues",
+  "issue_tracker": "https://github.com/othrayte/ha-ac-optimiser/issues",
   "requirements": [],
   "version": "0.1.0"
 }
