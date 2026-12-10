@@ -56,6 +56,7 @@ from .const import (
     OPT_DRY_ON,
     OPT_HOME_TOLERANCE,
     OPT_IDEAL,
+    OPT_MANUAL_PAUSE_H,
     OPT_NUDGE_HOURS,
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
@@ -244,6 +245,7 @@ class OptionsFlowHandler(OptionsFlow):
                 vol.Required(OPT_SOAK_SHIFT, default=current[OPT_SOAK_SHIFT]): _num(0, 4, 0.5, "°C"),
                 vol.Required(OPT_NUDGE_HOURS, default=current[OPT_NUDGE_HOURS]): _num(0.5, 12, 0.5, "h"),
                 vol.Required(OPT_AC_STANDBY_W, default=current[OPT_AC_STANDBY_W]): _num(0, 500, 5, "W"),
+                vol.Required(OPT_MANUAL_PAUSE_H, default=current[OPT_MANUAL_PAUSE_H]): _num(0.25, 24, 0.25, "h"),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

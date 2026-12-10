@@ -9,6 +9,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfPower, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import AcOptimiserConfigEntry
 from .const import CONF_AC_POWER, CONF_ZONE_ID, CONF_ZONE_NAME, VERSION
@@ -23,6 +24,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
     entities: list[SensorEntity] = [
         DecisionSensor(coord),
         ModeSensor(coord),
+        ControlStatusSensor(coord),
         EnergyPriceSensor(coord),
         PotentialSavingsSensor(coord, "potential_energy_savings", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY),
         PotentialSavingsSensor(coord, "potential_cost_savings", currency, SensorDeviceClass.MONETARY),
@@ -245,7 +247,7 @@ class DecisionSensor(AcOptimiserEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         d = self.coordinator.data.decision
         attrs = d.as_dict()
-        attrs["shadow_mode"] = True
+        attrs["shadow_mode"] = not self.coordinator.controller.enabled
         attrs["version"] = VERSION
         attrs["actual"] = {z: self.coordinator.actual(z) for z in self.coordinator.engine.zone_ids}
         attrs["agrees_with_actual"] = {
@@ -263,6 +265,32 @@ def _agrees(mode: str, setpoint: float | None, actual: dict[str, Any]) -> bool |
     if mode == "off":
         return actual.get("hvac_mode") == "off"
     return actual.get("hvac_mode") == mode and (setpoint is None or actual.get("setpoint") == setpoint)
+
+
+class ControlStatusSensor(AcOptimiserEntity, SensorEntity):
+    """Whether the optimiser is running the AC, paused after a manual change, or off."""
+
+    _attr_translation_key = "control_status"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["off", "active", "paused"]
+    _attr_icon = "mdi:robot-outline"
+
+    def __init__(self, coord: AcOptimiserCoordinator) -> None:
+        super().__init__(coord, "control_status")
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.controller.status(dt_util.now())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        c = self.coordinator.controller
+        return {
+            "paused_until": c.paused_until.isoformat() if c.paused_until and self.native_value == "paused" else None,
+            "pause_reason": c.pause_reason if self.native_value == "paused" else None,
+            "not_sent": c.notes,
+            "recent": list(reversed(c.log[-10:])),
+        }
 
 
 class ModeSensor(AcOptimiserEntity, SensorEntity):

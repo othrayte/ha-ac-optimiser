@@ -163,6 +163,8 @@ class Engine:
         self.savings = SavingsTracker()
         self.twin = Twin()
         self.predictions: dict[str, PredictionCheck] = {z: PredictionCheck() for z in zone_ids}
+        # While the optimiser is in control, "actual" is the optimiser, so potential savings would be noise.
+        self.in_control = False
 
     # -- persistence ---------------------------------------------------------
     def models_dict(self) -> dict[str, Any]:
@@ -323,7 +325,7 @@ class Engine:
         """Savings estimate (via the digital twin) and the 1 h prediction check."""
         kw = self._running_kw(snap)
         twin_kw = self._twin_step(snap, sun, bands, energy, future, home)
-        if twin_kw is None or kw is None:
+        if twin_kw is None or kw is None or self.in_control:
             self.savings.step(snap.time, None, 0.0, None)  # not estimating right now; just move the clock
         else:
             actual_out = _outside_band({z.zone_id: z.room_temp for z in snap.zones}, bands)

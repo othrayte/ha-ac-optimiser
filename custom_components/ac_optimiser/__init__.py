@@ -1,6 +1,6 @@
 """AC Optimiser: one brain for a multi-head split system.
 
-v0.1 runs in shadow mode: it learns and proposes, it never commands the AC.
+Off by default it only learns and proposes; with "Active control" on it runs the heads.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
         identifiers={(DOMAIN, entry.entry_id)},
         name=entry.title,
         manufacturer="AC Optimiser",
-        model="Shadow mode",
+        model="Optimiser",
         sw_version=VERSION,
     )
     coordinator.hub_device_id = hub.id

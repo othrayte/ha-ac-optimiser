@@ -1,7 +1,9 @@
 """Master switch for active control.
 
-v0.1 is shadow-only: the switch exists so dashboards and automations can refer to
-a stable entity, but it refuses to turn on until the control path ships.
+Off (the default): the optimiser only observes and proposes.
+On: it sends its plan to the heads. Turning it off stops commands straight away and
+leaves the heads exactly as they are. The state is stored with the optimiser's other
+state, so it survives restarts and reloads.
 """
 
 from __future__ import annotations
@@ -10,7 +12,6 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AcOptimiserConfigEntry
@@ -25,16 +26,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
 class ControlSwitch(AcOptimiserEntity, SwitchEntity):
     _attr_translation_key = "control"
     _attr_icon = "mdi:robot-outline"
-    _attr_is_on = False
 
     def __init__(self, coord: AcOptimiserCoordinator) -> None:
         super().__init__(coord, "control")
 
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.controller.enabled
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        raise HomeAssistantError(
-            "Active control is not available in v0.1 — the optimiser is running in shadow mode (observe and propose only)."
-        )
+        await self.coordinator.async_set_control(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._attr_is_on = False
-        self.async_write_ha_state()
+        await self.coordinator.async_set_control(False)

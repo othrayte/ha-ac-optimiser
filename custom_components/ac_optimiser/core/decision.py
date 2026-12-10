@@ -168,8 +168,8 @@ def soak_direction(forecast: list[WeatherPoint], now: datetime, band: ComfortBan
 def _round_setpoint(raw: float, last: float | None, step: float, lo: float, hi: float, hysteresis: float) -> float:
     raw = min(hi, max(lo, raw))
     if last is not None and abs(raw - last) < hysteresis:
-        return min(hi, max(lo, last))
-    stepped = round(raw / step) * step
+        return round(min(hi, max(lo, last)), 2)
+    stepped = round(round(raw / step) * step, 2)  # round(…, 2): no 20.400000000000002 sent to a head
     return min(hi, max(lo, stepped))
 
 

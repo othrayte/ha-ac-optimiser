@@ -32,6 +32,6 @@ class AcOptimiserEntity(CoordinatorEntity[AcOptimiserCoordinator]):
                 identifiers={(DOMAIN, entry.entry_id)},
                 name=entry.title,
                 manufacturer="AC Optimiser",
-                model="Shadow mode",
+                model="Optimiser",
                 sw_version=VERSION,
             )

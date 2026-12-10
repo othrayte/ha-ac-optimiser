@@ -14,7 +14,7 @@ from .entity import AcOptimiserEntity
 
 async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     coord = entry.runtime_data
-    async_add_entities([ClearNudgesButton(coord, None, None)])
+    async_add_entities([ClearNudgesButton(coord, None, None), ResumeControlButton(coord)])
     for z in coord.zone_cfgs:
         zid, name = z[CONF_ZONE_ID], z[CONF_ZONE_NAME]
         entities: list[ButtonEntity] = [
@@ -38,6 +38,19 @@ class NudgeButton(AcOptimiserEntity, ButtonEntity):
         hours = float(opts.get(OPT_NUDGE_HOURS, DEFAULT_OPTIONS[OPT_NUDGE_HOURS]))
         self.coordinator.add_nudge(self._delta, hours, self.zone_id)
         await self.coordinator.async_refresh()
+
+
+class ResumeControlButton(AcOptimiserEntity, ButtonEntity):
+    """End a pause after a manual change and let the optimiser take over again now."""
+
+    _attr_translation_key = "resume_control"
+    _attr_icon = "mdi:play-circle-outline"
+
+    def __init__(self, coord: AcOptimiserCoordinator) -> None:
+        super().__init__(coord, "resume_control")
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_resume_control()
 
 
 class ClearNudgesButton(AcOptimiserEntity, ButtonEntity):

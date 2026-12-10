@@ -1,18 +1,19 @@
 """Coordinator: reads HA state every cycle, runs the engine, persists learning.
 
-v0.1 is observe-only. Nothing in this module calls a climate service.
+Climate services are only called from `_act`, and only while Active control is on.
 """
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -37,6 +38,7 @@ from .const import (
     OPT_DRY_ON,
     OPT_HOME_TOLERANCE,
     OPT_IDEAL,
+    OPT_MANUAL_PAUSE_H,
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
     SCHEDULE_REFRESH,
@@ -44,6 +46,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .core.comfort import ComfortSettings
+from .core.control import Command, Controller, ControlSettings, HeadNow, Want
 from .core.decision import DecisionSettings
 from .core.engine import CycleResult, Engine, EngineSettings
 from .core.types import Snapshot, WeatherPoint
@@ -76,6 +79,8 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self.log_dir = hass.config.path(DOMAIN)
         self.last_error: str | None = None
         self.hub_device_id: str | None = None  # set in async_setup_entry
+        self.controller = Controller()
+        self.control_settings = ControlSettings(manual_pause=timedelta(hours=float(opts[OPT_MANUAL_PAUSE_H])))
 
     def _settings(self, opts: dict[str, Any]) -> EngineSettings:
         weights = {z[CONF_ZONE_ID]: float(z.get(CONF_WEIGHT, 1.0)) for z in self.zone_cfgs}
@@ -108,7 +113,10 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             if data:
                 by_zone[z[CONF_ZONE_ID]] = data
         self.engine.load_models(by_zone)
-        self.engine.load_state(await self._state_store.async_load() or {})
+        state = await self._state_store.async_load() or {}
+        self.engine.load_state(state)
+        self.controller = Controller.from_dict(state.get("control"))
+        self.engine.in_control = self.controller.enabled
 
     def _models_to_save(self) -> dict[str, Any]:
         out = dict(self._models_all)
@@ -118,13 +126,16 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self._models_all = out
         return out
 
+    def _state_to_save(self) -> dict[str, Any]:
+        return {**self.engine.state_dict(), "control": self.controller.as_dict()}
+
     def schedule_save(self) -> None:
         self._models_store.async_delay_save(self._models_to_save, 60)
-        self._state_store.async_delay_save(self.engine.state_dict, 10)
+        self._state_store.async_delay_save(self._state_to_save, 10)
 
     async def async_shutdown(self) -> None:
         await self._models_store.async_save(self._models_to_save())
-        await self._state_store.async_save(self.engine.state_dict())
+        await self._state_store.async_save(self._state_to_save())
         await super().async_shutdown()
 
     # -- cached inputs ------------------------------------------------------------
@@ -178,6 +189,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         snap = self.build_snapshot(now)
         _, _, cloud = inputs.outdoor_now(self.hass, self.cfg)
         result = self.engine.step(snap, self._schedules, cloud)
+        await self._act(result, snap, now)
         await self.hass.async_add_executor_job(self._append_sample, result.sample)
         self.schedule_save()
         return result
@@ -205,6 +217,57 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             if new:
                 writer.writeheader()
             writer.writerow(row)
+
+    # -- control ------------------------------------------------------------------
+    async def _act(self, result: CycleResult, snap: Snapshot, now: datetime) -> None:
+        """Send the plan to the heads (only when control is on; see core/control.py for the rules)."""
+        if not self.controller.enabled:
+            return
+        wants = {
+            zid: Want(plan.hvac_mode, plan.setpoint, plan.temp is not None)
+            for zid, plan in result.decision.zones.items()
+        }
+        heads = {}
+        for z in snap.zones:
+            st = self.hass.states.get(self._climate(z.zone_id))
+            modes = tuple(st.attributes.get("hvac_modes") or ()) if st else ()
+            heads[z.zone_id] = HeadNow(z.head.hvac_mode, z.head.setpoint, z.head.available, modes, z.head.step or 1.0)
+        for cmd in self.controller.plan(now, wants, heads, self.control_settings):
+            try:
+                async with asyncio.timeout(45):
+                    await self._send(cmd)
+            except Exception as err:  # noqa: BLE001 - a failed command must never break the update
+                _LOGGER.warning("Command to %s failed: %s", self._climate(cmd.zone_id), err)
+                self.controller.failed(now, cmd, str(err) or type(err).__name__)
+            else:
+                self.controller.sent(now, cmd, wants[cmd.zone_id])
+        self.schedule_save()
+
+    async def _send(self, cmd: Command) -> None:
+        entity_id = self._climate(cmd.zone_id)
+        ctx = Context()
+        # Mode first, then temperature: Sensibo (and others) take them as separate calls.
+        if cmd.mode is not None:
+            await self.hass.services.async_call(
+                "climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": cmd.mode}, blocking=True, context=ctx
+            )
+        if cmd.setpoint is not None:
+            await self.hass.services.async_call(
+                "climate", "set_temperature", {"entity_id": entity_id, "temperature": cmd.setpoint}, blocking=True, context=ctx
+            )
+
+    def _climate(self, zone_id: str) -> str:
+        return next(z[CONF_CLIMATE] for z in self.zone_cfgs if z[CONF_ZONE_ID] == zone_id)
+
+    async def async_set_control(self, on: bool) -> None:
+        self.controller.set_enabled(on, dt_util.now())
+        self.engine.in_control = on
+        await self._state_store.async_save(self._state_to_save())  # survive a restart straight away
+        await self.async_refresh()  # act (or stop) now, not in 5 minutes
+
+    async def async_resume_control(self) -> None:
+        self.controller.resume(dt_util.now())
+        await self.async_refresh()
 
     # -- actions ------------------------------------------------------------------
     def add_nudge(self, delta: float, hours: float, zone_id: str | None) -> None:

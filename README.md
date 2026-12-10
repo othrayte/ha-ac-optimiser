@@ -2,7 +2,7 @@
 
 One brain for a multi-head split system: a single shared mode for all heads, comfort bands from your schedule helpers, presence-aware setback, temporary nudges, solar/battery/price awareness, and a thermal model of each room that learns from your own history.
 
-> **v0.1 is shadow mode.** It reads your entities, learns, and publishes what it *would* do and why. It never calls a climate service. The "Active control" switch refuses to turn on until the control layer ships.
+> **It starts in observe-only mode.** It reads your entities, learns, and publishes what it *would* do and why, without touching the AC. Turn on **Active control** to let it run the heads (see [Active control](#active-control)).
 
 ## What it does
 
@@ -40,9 +40,34 @@ On the "AC Optimiser" device:
 - `sensor.ac_optimiser_potential_energy_savings` (kWh) and `sensor.ac_optimiser_potential_cost_savings` (currency): see below.
 - `sensor.ac_optimiser_optimiser_twin_ac_power` (kW): what the optimiser's twin would be drawing right now.
 - Buttons: `<zone> warmer`, `<zone> cooler`, `<zone> clear nudges`, `Clear all nudges`.
-- `switch.ac_optimiser_active_control`: reserved for v0.2.
+- `switch.ac_optimiser_active_control`: the master switch. Off = observe only; on = the optimiser runs the heads.
+- `sensor.ac_optimiser_control_status`: `off`, `active` or `paused` (after a manual change), with the pause reason and end time, why a head wasn't commanded (`not_sent`), and the last commands sent (`recent`).
+- `button.ac_optimiser_resume_control`: end a pause now.
 
-## Potential savings (shadow mode)
+## Active control
+
+With **Active control** on, every 5 minutes (and straight after a nudge) the optimiser sends its plan to the heads: one shared mode, and a setpoint per head.
+
+**Before you turn it on:**
+- **Disable your own AC automations** and anything else that sets the heads' mode or temperature, including Sensibo's **Climate React**. Anything that changes a head looks like a manual change and pauses control (see below). Automations that only change the fan speed are fine.
+- It works from the first day. The comfort bands, schedule, presence, solar soak and the shared mode don't depend on learned data. A few things improve as it learns:
+  - **hold-off** (leaving the AC off when the room will drift back by itself) starts once a room's thermal model is confident, about 3 days;
+  - **pre-conditioning** works from the start, but assumes a conservative 2 °C/h until it has learned how fast each room really heats or cools;
+  - **setpoint correction** starts at zero, so at first the setpoint is the target plus a boost while the room is short of it. Heads typically read warm while heating, so the first heating runs may stop a little early until it has learned that.
+
+**What it sends:**
+- Only what differs from what the head is already doing. The mode goes first, then the temperature, as two calls. For dry, only the mode is sent.
+- At most 6 commands per head per hour, whatever happens.
+- Nothing for a head whose room temperature is unavailable, or that is itself unavailable. The head is left as it is.
+- After sending, it waits up to 10 minutes for the head to report the change before sending again (cloud-controlled heads report back slowly).
+
+**Manual changes.** If a head's mode or setpoint changes to something the optimiser didn't ask for (the remote, the app, or another automation), control **pauses for the whole system** for 2 hours (option *Pause after someone changes a head by hand*), then takes over again. The heads share an outdoor unit, so it doesn't keep running the other one. Press **Resume control** to end the pause early.
+
+**Turning it off** stops commands immediately and leaves the heads exactly as they are. The switch keeps its state across restarts and reloads.
+
+**What to watch the first time:** `sensor.ac_optimiser_control_status` (the `recent` attribute lists every command and whether it failed) and the decision sensor's headline and reasons. If anything looks wrong, turn the switch off.
+
+## Potential savings (observe-only mode)
 
 While the optimiser only observes, nothing has actually been saved. These sensors therefore show **potential** savings: what would change if the optimiser were in control.
 
@@ -57,7 +82,7 @@ While the optimiser only observes, nothing has actually been saved. These sensor
 
 The attributes break the estimate down for today, the last 7 and 30 days, and in total.
 
-When active control arrives, real savings will be measured against a baseline, under separate *saved* sensors.
+**While Active control is on, potential savings stop accumulating.** The "actual" side would then be the optimiser itself, so the difference would only be model noise. Estimated savings under control need a baseline for what your old setup would have used. That's planned (see the roadmap), as separate *estimated savings* sensors.
 
 ## Graphs (ready-made dashboard)
 
@@ -94,7 +119,7 @@ The icon shows once the integration is installed.
 - **Shared inputs**, asked once.
 - **One zone per AC head.** Tick *Add another zone after this one* until every head is added.
 
-Everything is read-only in v0.1. A wrong pick won't do anything to your AC; it only makes the proposals or the learning worse. You can change any of it later without removing the integration (see [Changing things later](#changing-things-later)).
+Nothing touches your AC until you turn on **Active control**. Until then, a wrong pick only makes the proposals or the learning worse. You can change any of it later without removing the integration (see [Changing things later](#changing-things-later)).
 
 ## Setting it up: what to pick
 
@@ -170,6 +195,7 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 | Soak shift | 1.5° | On free energy, how much further toward the cool (or warm) side of the band to pre-condition. |
 | Nudge duration | 3 h | Default length of the warmer/cooler buttons and of the nudge action when no duration is given. |
 | AC standby power | 60 W | Below this the compressor counts as off. Set it a little above what your AC meter reads when every head is off. |
+| Pause after someone changes a head by hand | 2 h | How long Active control backs off after a mode or setpoint change it didn't make. |
 
 ### Changing things later
 
@@ -217,12 +243,11 @@ The replay uses the actual outdoor temperatures and feed-in prices that followed
 .venv/bin/python -m pytest tests -q
 ```
 
-`tests/core` covers the pure-Python core. `tests/ha` covers the config flow, setup, entities, services and persistence, and checks that no climate service is ever called.
+`tests/core` covers the pure-Python core, including the control safety rules. `tests/ha` covers the config flow, setup, entities, services and persistence. It also checks that nothing is sent to the AC while Active control is off, and what is sent when it's on.
 
 ## Roadmap
 
-- **v0.2, control:** actuate behind the master switch, with:
-  - rate limits and compressor minimum on/off times;
-  - detection of changes made with the remote or app, and backing off for a while after one;
-  - handling of other actors, such as Climate React and the night quiet-fan automation.
+- **Estimated savings under control:** a baseline for what the previous setup would have used, so savings can be measured while the optimiser is in control.
+- **Learn from history on first start**, so a new install doesn't wait about 3 days for a confident model.
+- **Model report:** a diagnostic page showing what the model has learned about each room.
 - **v0.3, planner:** a 24 h forecast and price planner (dynamic programming over both rooms, sharing one mode). It decides when to pre-condition based on cost, not just to meet a schedule.

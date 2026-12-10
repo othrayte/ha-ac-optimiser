@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "AC Optimiser",
-        "description": "Pick the shared inputs. Everything except the weather and presence entities is optional; the more you give it, the more it can learn. v0.1 only observes and proposes — it never changes your AC.",
+        "description": "Pick the shared inputs. Everything except the weather and presence entities is optional; the more you give it, the more it can learn. It starts in observe-only mode: nothing changes on your AC until you turn on Active control.",
         "data": {
           "name": "Name",
           "weather": "Weather entity (hourly forecast)",
@@ -81,7 +81,8 @@
           "dry_off": "Stop drying at humidity",
           "soak_shift": "Pre-condition this far toward the band edge on free energy",
           "nudge_hours": "Nudge duration",
-          "ac_standby_w": "AC standby power (below this the compressor is off)"
+          "ac_standby_w": "AC standby power (below this the compressor is off)",
+          "manual_pause_hours": "Pause after someone changes a head by hand"
         }
       }
     }
@@ -156,6 +157,14 @@
       },
       "cool_setpoint_bias": {
         "name": "Cool setpoint bias"
+      },
+      "control_status": {
+        "name": "Control status",
+        "state": {
+          "off": "Off (observing only)",
+          "active": "Active",
+          "paused": "Paused (manual change)"
+        }
       }
     },
     "switch": {
@@ -175,6 +184,9 @@
       },
       "clear_nudges": {
         "name": "Clear all nudges"
+      },
+      "resume_control": {
+        "name": "Resume control"
       }
     }
   },

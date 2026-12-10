@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -43,7 +44,7 @@ ZONES = [
 
 @pytest.fixture
 def climate_calls(hass: HomeAssistant) -> list[ServiceCall]:
-    """Register fake climate services so we can prove v0.1 never calls them."""
+    """Fake climate services: record what the optimiser sends (and prove it sends nothing while off)."""
     calls: list[ServiceCall] = []
 
     async def record(call: ServiceCall) -> None:
@@ -170,11 +171,105 @@ async def test_nudge_service_and_buttons(hass: HomeAssistant, world) -> None:
         await hass.services.async_call(DOMAIN, "nudge", {"delta": 1, "zone": "kitchen"}, blocking=True)
 
 
-async def test_control_switch_refuses_in_v01(hass: HomeAssistant, world) -> None:
+HEAD_ATTRS = {"hvac_modes": ["cool", "heat", "dry", "heat_cool", "off"], "min_temp": 18, "max_temp": 30, "target_temp_step": 1}
+
+
+def _auto_heads(hass: HomeAssistant) -> None:
+    """Both heads in heat_cool, as the real ones were left by the old automations."""
+    hass.states.async_set("climate.living_room", "heat_cool", {**HEAD_ATTRS, "temperature": 21, "current_temperature": 20.5})
+    hass.states.async_set("climate.bedroom", "heat_cool", {**HEAD_ATTRS, "temperature": 20, "current_temperature": 20})
+
+
+async def _control(hass: HomeAssistant, on: bool) -> None:
+    await hass.services.async_call("switch", "turn_on" if on else "turn_off", {"entity_id": "switch.ac_optimiser_active_control"}, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def test_control_on_sends_the_plan_and_off_stops(hass: HomeAssistant, world, climate_calls) -> None:
+    _auto_heads(hass)
+    entry = await _setup(hass)
+    assert climate_calls == []  # off by default
+    assert hass.states.get("sensor.ac_optimiser_control_status").state == "off"
+
+    await _control(hass, True)
+    assert hass.states.get("switch.ac_optimiser_active_control").state == "on"
+    assert hass.states.get("sensor.ac_optimiser_control_status").state == "active"
+    assert hass.states.get("sensor.ac_optimiser_decision").attributes["shadow_mode"] is False
+    # Living room is 18.4 against a 19-23 band: heat it. The bedroom is in band: off. Mode first, then setpoint.
+    sent = [(c.service, dict(c.data)) for c in climate_calls]
+    assert sent == [
+        ("set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "heat"}),
+        ("set_temperature", {"entity_id": "climate.living_room", "temperature": 21.0}),
+        ("set_hvac_mode", {"entity_id": "climate.bedroom", "hvac_mode": "off"}),
+    ], sent
+    assert entry.runtime_data.engine.in_control  # potential savings stop accruing while in control
+
+    # It survives a reload (options/zone changes reload the entry).
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.ac_optimiser_active_control").state == "on"
+
+    # Off: nothing more is sent, whatever the plan says.
+    await _control(hass, False)
+    climate_calls.clear()
+    hass.states.async_set("sensor.bed_temp", "26.0", {"unit_of_measurement": "°C"})
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert climate_calls == []
+    assert hass.states.get("sensor.ac_optimiser_control_status").state == "off"
+
+
+async def test_control_leaves_head_alone_without_room_temperature(hass: HomeAssistant, world, climate_calls) -> None:
     await _setup(hass)
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.ac_optimiser_active_control"}, blocking=True)
-    assert hass.states.get("switch.ac_optimiser_active_control").state == "off"
+    hass.states.async_set("sensor.lr_temp", "unavailable")
+    await _control(hass, True)
+    assert all(c.data["entity_id"] != "climate.living_room" for c in climate_calls)
+    notes = hass.states.get("sensor.ac_optimiser_control_status").attributes["not_sent"]
+    assert "no room temperature" in notes["living_room"]
+
+
+async def test_failed_command_does_not_break_the_update(hass: HomeAssistant, world, climate_calls) -> None:
+    async def boom(call: ServiceCall) -> None:
+        raise HomeAssistantError("cloud said no")
+
+    hass.services.async_register("climate", "set_temperature", boom)
+    hass.services.async_register("climate", "set_hvac_mode", boom)
+    _auto_heads(hass)
+    entry = await _setup(hass)
+    await _control(hass, True)
+    assert entry.runtime_data.last_update_success
+    status = hass.states.get("sensor.ac_optimiser_control_status")
+    assert status.state == "active"
+    assert any(e["event"].startswith("failed: cloud said no") for e in status.attributes["recent"])
+
+
+async def test_manual_change_pauses_and_resume_button(hass: HomeAssistant, world, climate_calls, freezer) -> None:
+    _auto_heads(hass)
+    entry = await _setup(hass)
+    await _control(hass, True)
+    sent_sp = next(c.data["temperature"] for c in climate_calls if c.service == "set_temperature")
+    head = HEAD_ATTRS
+    # The heads report back what they were told.
+    hass.states.async_set("climate.living_room", "heat", {**head, "temperature": sent_sp, "current_temperature": 20.5})
+    hass.states.async_set("climate.bedroom", "off", {**head, "temperature": 20, "current_temperature": 20})
+    freezer.tick(timedelta(minutes=15))
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get("sensor.ac_optimiser_control_status").state == "active"
+
+    # Someone switches the living room to cool with the remote.
+    hass.states.async_set("climate.living_room", "cool", {**head, "temperature": 24, "current_temperature": 20.5})
+    freezer.tick(timedelta(minutes=5))
+    climate_calls.clear()
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    status = hass.states.get("sensor.ac_optimiser_control_status")
+    assert status.state == "paused" and "living_room changed to cool" in status.attributes["pause_reason"]
+    assert climate_calls == []
+
+    await hass.services.async_call("button", "press", {"entity_id": "button.ac_optimiser_resume_control"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ac_optimiser_control_status").state == "active"
+    assert any(c.data.get("hvac_mode") == "heat" for c in climate_calls)
 
 
 async def test_unavailable_inputs_degrade_gracefully(hass: HomeAssistant, world) -> None:
