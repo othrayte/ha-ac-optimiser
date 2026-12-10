@@ -191,6 +191,7 @@ def main() -> None:
     mode_counts: Counter[str] = Counter()
     agree = Counter()
     headlines: Counter[str] = Counter()
+    twin_by_hour: dict[str, Counter[int]] = {z: Counter() for z in zone_ids}
 
     while t <= end:
         snap, cloud = build_snapshot(h, cfg, t)
@@ -200,6 +201,9 @@ def main() -> None:
         row["headline"] = d.headline
         rows.append(row)
         energy_counts[d.energy.category] += 1
+        if eng.twin.temps:
+            for z, kw in eng.twin.kw.items():
+                twin_by_hour[z][t.hour] += kw * 5 / 60
         mode_counts[d.mode.value] += 1
         proposed_fams.append(d.mode.family)
         headlines[d.headline.split(" ")[0]] += 1
@@ -287,10 +291,18 @@ def main() -> None:
         d = eng.savings.daily[day]
         print(f"    {day}: actual {d.actual_kwh:5.2f} kWh ${d.actual_cost:5.2f} out {d.actual_discomfort:5.1f}°h | "
               f"optimiser {d.proposed_kwh:5.2f} kWh ${d.proposed_cost:5.2f} out {d.proposed_discomfort:5.1f}°h")
+    print("  Where the twin's energy goes (kWh by zone and local hour):")
+    for z in zone_ids:
+        by = twin_by_hour[z]
+        top = ", ".join(f"{h:02d}h {v:.1f}" for h, v in sorted(by.items(), key=lambda kv: -kv[1])[:6])
+        print(f"    {z}: total {sum(by.values()):.1f} kWh; top hours: {top}")
     for z in zone_ids:
         p = eng.predictions[z]
-        if p.mae is not None:
-            print(f"  [{z}] live 1 h prediction check (AC off): n={len(p.errors)} MAE={p.mae:.2f}° bias={p.bias:+.2f}°")
+        if p.count:
+            print(
+                f"  [{z}] 1 h prediction check (AC off, all {p.count} resolved): MAE {p.abs_sum / p.count:.2f}° "
+                f"vs 'no change' {p.baseline_abs_sum / p.count:.2f}°"
+            )
     print(f"\nPer-cycle output written to {out_path}")
 
 

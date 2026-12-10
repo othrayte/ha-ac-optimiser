@@ -69,23 +69,31 @@ class PredictionCheck:
     """Checks the thermal model's 1 h AC-off prediction against what actually happened."""
 
     def __init__(self) -> None:
-        self.pending: list[tuple[datetime, float, bool]] = []  # (due, predicted, ac_ran_meanwhile)
-        self.errors: list[float] = []  # actual - predicted, most recent last
+        self.pending: list[tuple[datetime, float, bool, float]] = []  # (due, predicted, ac_ran_meanwhile, start temp)
+        self.errors: list[float] = []  # actual - predicted, most recent last (rolling window)
+        self.baseline_errors: list[float] = []  # actual - start temp ("no change" forecast), same window
+        self.count = 0  # all-time resolved predictions
+        self.abs_sum = 0.0
+        self.baseline_abs_sum = 0.0
 
     def note_ac(self, ran: bool) -> None:
         if ran:
-            self.pending = [(due, pred, True) for due, pred, _ in self.pending]
+            self.pending = [(due, pred, True, start) for due, pred, _, start in self.pending]
 
-    def add(self, due: datetime, predicted: float) -> None:
-        self.pending.append((due, predicted, False))
+    def add(self, due: datetime, predicted: float, start: float) -> None:
+        self.pending.append((due, predicted, False, start))
 
     def resolve(self, now: datetime, actual: float | None) -> None:
         keep = []
-        for due, pred, ran in self.pending:
+        for due, pred, ran, start in self.pending:
             if due > now:
-                keep.append((due, pred, ran))
+                keep.append((due, pred, ran, start))
             elif not ran and actual is not None and now - due < timedelta(minutes=15):
                 self.errors = (self.errors + [actual - pred])[-PREDICTION_KEEP:]
+                self.baseline_errors = (self.baseline_errors + [actual - start])[-PREDICTION_KEEP:]
+                self.count += 1
+                self.abs_sum += abs(actual - pred)
+                self.baseline_abs_sum += abs(actual - start)
         self.pending = keep
 
     @property
@@ -93,8 +101,31 @@ class PredictionCheck:
         return sum(abs(e) for e in self.errors) / len(self.errors) if self.errors else None
 
     @property
+    def baseline_mae(self) -> float | None:
+        return sum(abs(e) for e in self.baseline_errors) / len(self.baseline_errors) if self.baseline_errors else None
+
+    @property
     def bias(self) -> float | None:
         return sum(self.errors) / len(self.errors) if self.errors else None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "errors": self.errors,
+            "baseline_errors": self.baseline_errors,
+            "count": self.count,
+            "abs_sum": self.abs_sum,
+            "baseline_abs_sum": self.baseline_abs_sum,
+        }
+
+    def load(self, data: dict[str, Any] | list[float]) -> None:
+        if isinstance(data, list):  # v0.1.3 format
+            self.errors = [float(e) for e in data][-PREDICTION_KEEP:]
+            return
+        self.errors = [float(e) for e in data.get("errors", [])][-PREDICTION_KEEP:]
+        self.baseline_errors = [float(e) for e in data.get("baseline_errors", [])][-PREDICTION_KEEP:]
+        self.count = int(data.get("count", 0))
+        self.abs_sum = float(data.get("abs_sum", 0.0))
+        self.baseline_abs_sum = float(data.get("baseline_abs_sum", 0.0))
 
 
 class Twin:
@@ -147,15 +178,15 @@ class Engine:
             "decision": self.state.as_dict(),
             "nudges": [n.to_dict() for n in self.nudges],
             "savings": self.savings.as_dict(),
-            "prediction_errors": {z: p.errors for z, p in self.predictions.items()},
+            "predictions": {z: p.as_dict() for z, p in self.predictions.items()},
         }
 
     def load_state(self, data: dict[str, Any]) -> None:
         self.state = DecisionState.from_dict(data.get("decision"))
         self.savings = SavingsTracker.from_dict(data.get("savings"))
-        for z, errs in (data.get("prediction_errors") or {}).items():
+        for z, pdata in (data.get("predictions") or data.get("prediction_errors") or {}).items():
             if z in self.predictions:
-                self.predictions[z].errors = [float(e) for e in errs][-PREDICTION_KEEP:]
+                self.predictions[z].load(pdata)
         self.nudges = []
         for n in data.get("nudges", []):
             try:
@@ -309,8 +340,8 @@ class Engine:
             if self.models[z.zone_id].thermal.model.confident and traj:
                 due = snap.time + PREDICTION_HORIZON
                 value = next((v for t, v in traj if t >= due), None)
-                if value is not None:
-                    check.add(due, value)
+                if value is not None and z.room_temp is not None:
+                    check.add(due, value, z.room_temp)
 
     def _twin_step(
         self,
@@ -373,6 +404,11 @@ class Engine:
         )
         twin.kw = self.proposed_kw(twin_snap, twin_decision, sun)
         twin.modes = {z: p.hvac_mode for z, p in twin_decision.zones.items()}
+        # Dry is open-loop in the twin (its drying never lowers the real humidity it reads), so leave it out.
+        for zid, mode in twin.modes.items():
+            if mode == "dry":
+                twin.kw[zid] = 0.0
+                twin.modes[zid] = "off"
         return twin.kw
 
     def _future_bands(

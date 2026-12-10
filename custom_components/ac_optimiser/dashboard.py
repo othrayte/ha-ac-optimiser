@@ -90,16 +90,22 @@ def build_dashboard(hass: HomeAssistant, coord: AcOptimiserCoordinator) -> dict[
         "hours_to_show": 48,
         "entities": keep([coord.cfg.get(CONF_AC_POWER), eid("sensor", "twin_ac_power"), eid("sensor", "marginal_price")]),
     }
-    savings = {
-        "type": "statistics-graph",
-        "title": "Potential savings per day (if the optimiser were in control)",
-        "chart_type": "bar",
-        "period": "day",
-        "days_to_show": 30,
-        "stat_types": ["change"],
-        "entities": keep([eid("sensor", "potential_energy_savings"), eid("sensor", "potential_cost_savings")]),
-    }
-    main_cards: list[dict[str, Any]] = [overview, nudges, *zone_temps, modes, power, savings]
+    savings = [
+        {
+            "type": "statistics-graph",
+            "title": title,
+            "chart_type": "bar",
+            "period": "day",
+            "days_to_show": 30,
+            "stat_types": ["change"],
+            "entities": keep([eid("sensor", key)]),
+        }
+        for title, key in (
+            ("Potential energy savings per day (if the optimiser were in control)", "potential_energy_savings"),
+            ("Potential cost savings per day (if the optimiser were in control)", "potential_cost_savings"),
+        )
+    ]
+    main_cards: list[dict[str, Any]] = [overview, nudges, *zone_temps, modes, power, *savings]
     if humidity:
         main_cards.insert(2 + len(zone_temps), {"type": "history-graph", "title": "Humidity", "hours_to_show": 48, "entities": humidity})
 
@@ -130,7 +136,8 @@ def build_dashboard(hass: HomeAssistant, coord: AcOptimiserCoordinator) -> dict[
         learned("Heat loss time constant", ["heat_loss_time_constant"], "h"),
         learned("Sun gain", ["sun_gain"], "°C/h"),
         learned("Heating and cooling effect", ["heating_effect", "cooling_effect"], "°C/h per kW"),
-        learned("Model and prediction error", ["model_error", "prediction_error_1h"], "°C/h, °C"),
+        learned("Model error, one step", ["model_error"], "°C/h"),
+        learned("1 h prediction error vs reality", ["prediction_error_1h"], "°C"),
         learned("Setpoint bias", ["heat_setpoint_bias", "cool_setpoint_bias"], "°C"),
     ]
     return {

@@ -342,6 +342,8 @@ async def test_learning_and_savings_sensors_and_dashboard(hass: HomeAssistant, w
     ):
         assert hass.states.get(eid) is not None, eid
     assert hass.states.get("sensor.ac_optimiser_living_room_band_low").state == "19.0"
+    # Twin power uses the AC meter's unit (W here) so they share one graph.
+    assert hass.states.get("sensor.ac_optimiser_optimiser_twin_ac_power").attributes["unit_of_measurement"] == "W"
     savings = hass.states.get("sensor.ac_optimiser_potential_energy_savings")
     assert savings.attributes["basis"].startswith("shadow estimate")
     assert "last_7_days" in savings.attributes

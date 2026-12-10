@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AcOptimiserConfigEntry
-from .const import CONF_ZONE_ID, CONF_ZONE_NAME, VERSION
+from .const import CONF_AC_POWER, CONF_ZONE_ID, CONF_ZONE_NAME, VERSION
 from .coordinator import AcOptimiserCoordinator
 from .core.heads import TAUS_MIN
 from .entity import AcOptimiserEntity
@@ -26,10 +26,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
         EnergyPriceSensor(coord),
         PotentialSavingsSensor(coord, "potential_energy_savings", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY),
         PotentialSavingsSensor(coord, "potential_cost_savings", currency, SensorDeviceClass.MONETARY),
-        _ValueSensor(
-            coord, "twin_ac_power", lambda c: round(sum(c.engine.twin.kw.values()), 3) if c.engine.twin.temps else None,
-            unit=UnitOfPower.KILO_WATT, device_class=SensorDeviceClass.POWER, precision=2, icon="mdi:flash-outline",
-        ),
+        _twin_power_sensor(hass, coord),
     ]
     for z in coord.zone_cfgs:
         zid, name = z[CONF_ZONE_ID], z[CONF_ZONE_NAME]
@@ -41,6 +38,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry, 
             *_zone_value_sensors(coord, zid, name),
         ]
     async_add_entities(entities)
+
+
+def _twin_power_sensor(hass: HomeAssistant, coord: AcOptimiserCoordinator) -> SensorEntity:
+    """Twin AC power in the same unit as the configured AC meter, so the two overlay on one graph."""
+    meter = hass.states.get(coord.cfg.get(CONF_AC_POWER) or "")
+    unit = meter.attributes.get("unit_of_measurement") if meter else None
+    unit = unit if unit in (UnitOfPower.WATT, UnitOfPower.KILO_WATT) else UnitOfPower.KILO_WATT
+    scale = 1000.0 if unit == UnitOfPower.WATT else 1.0
+
+    def get(c: AcOptimiserCoordinator) -> float | None:
+        if not c.engine.twin.temps:
+            return None
+        return round(sum(c.engine.twin.kw.values()) * scale, 3)
+
+    return _ValueSensor(
+        coord, "twin_ac_power", get, unit=unit, device_class=SensorDeviceClass.POWER, precision=0 if scale > 1 else 2, icon="mdi:flash-outline"
+    )
 
 
 def _theta(c: AcOptimiserCoordinator, zid: str, i: int) -> float | None:
@@ -87,7 +101,10 @@ def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> l
             coord, "model_error", lambda c: round(c.engine.models[zid].thermal.model.rmse, 3), zid, name,
             unit=rate, precision=2, icon="mdi:chart-bell-curve", **diag,
         ),
-        _ValueSensor(coord, "prediction_error_1h", pred, zid, name, unit=UnitOfTemperature.CELSIUS, precision=2, icon="mdi:target", **diag),
+        _ValueSensor(
+            coord, "prediction_error_1h", pred, zid, name, unit=UnitOfTemperature.CELSIUS, precision=2, icon="mdi:target",
+            attrs=lambda c: _prediction_attrs(c, zid), **diag,
+        ),
         _ValueSensor(
             coord, "heat_setpoint_bias", lambda c: round(c.engine.models[zid].setpoint.bias["heat"], 2), zid, name,
             unit=UnitOfTemperature.CELSIUS, precision=1, icon="mdi:thermostat", **diag,
@@ -97,6 +114,23 @@ def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> l
             unit=UnitOfTemperature.CELSIUS, precision=1, icon="mdi:thermostat", **diag,
         ),
     ]
+
+
+def _prediction_attrs(c: AcOptimiserCoordinator, zid: str) -> dict[str, Any]:
+    p = c.engine.predictions[zid]
+
+    def r(v: float | None) -> float | None:
+        return None if v is None else round(v, 3)
+
+    return {
+        "recent_window": len(p.errors),
+        "no_change_baseline_mae": r(p.baseline_mae),
+        "bias": r(p.bias),
+        "all_time_count": p.count,
+        "all_time_mae": r(p.abs_sum / p.count) if p.count else None,
+        "all_time_no_change_mae": r(p.baseline_abs_sum / p.count) if p.count else None,
+        "pending": len(p.pending),
+    }
 
 
 class _ValueSensor(AcOptimiserEntity, SensorEntity):
@@ -117,6 +151,7 @@ class _ValueSensor(AcOptimiserEntity, SensorEntity):
         precision: int | None = None,
         icon: str | None = None,
         entity_category: EntityCategory | None = None,
+        attrs: Callable[[AcOptimiserCoordinator], dict[str, Any]] | None = None,
     ) -> None:
         super().__init__(coord, key, zone_id, zone_name)
         self._attr_translation_key = key
@@ -126,10 +161,15 @@ class _ValueSensor(AcOptimiserEntity, SensorEntity):
         self._attr_suggested_display_precision = precision
         self._attr_icon = icon
         self._attr_entity_category = entity_category
+        self._attrs = attrs
 
     @property
     def native_value(self) -> float | None:
         return self._getter(self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        return self._attrs(self.coordinator) if self._attrs else None
 
 
 class PotentialSavingsSensor(AcOptimiserEntity, SensorEntity):

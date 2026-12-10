@@ -402,10 +402,11 @@ def test_savings_tracker_integrates_and_skips_gaps():
 
 def test_prediction_check_only_scores_ac_off_hours():
     pc = PredictionCheck()
-    pc.add(at(11), 20.0)
+    pc.add(at(11), 20.0, 19.5)
     pc.resolve(at(11, 2), 20.3)
     assert pc.errors == [pytest.approx(0.3)]
-    pc.add(at(12), 20.0)
+    assert pc.baseline_mae == pytest.approx(0.8)
+    pc.add(at(12), 20.0, 19.5)
     pc.note_ac(True)
     pc.resolve(at(12, 2), 22.0)
     assert len(pc.errors) == 1
