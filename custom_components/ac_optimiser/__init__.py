@@ -101,6 +101,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Reconfigure, options and zone add/change/remove all land here: rebuild with the new settings.
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    entry.async_on_unload(coordinator.async_watch_triggers())
     return True
 
 

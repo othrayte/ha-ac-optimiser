@@ -55,6 +55,8 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
   - **pre-conditioning** works from the start, but assumes a conservative 2 °C/h until it has learned how fast each room really heats or cools;
   - **setpoint correction** starts at zero, so at first the setpoint is the target plus a boost while the room is short of it. Heads typically read warm while heating, so the first heating runs may stop a little early until it has learned that.
 
+**When it decides.** Every 5 minutes, and straight away when presence, the "arriving soon" entity or a zone's schedule changes. Walking in the door gets a decision within seconds, not at the next 5-minute check.
+
 **What it sends:**
 - Only what differs from what the head is already doing. The mode goes first, then the temperature, as two calls. For dry, only the mode is sent.
 - At most 6 commands per head per hour, whatever happens. Turning a head off is never blocked by this cap.

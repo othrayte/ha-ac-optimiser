@@ -13,7 +13,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -132,6 +133,28 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     def schedule_save(self) -> None:
         self._models_store.async_delay_save(self._models_to_save, 60)
         self._state_store.async_delay_save(self._state_to_save, 10)
+
+    @callback
+    def async_watch_triggers(self) -> CALLBACK_TYPE:
+        """Run a cycle as soon as presence, the arriving signal or a schedule changes, not at the next poll.
+
+        Arriving home shouldn't wait up to 5 minutes for the AC. Bursts (two people arriving together)
+        are collapsed by the coordinator's refresh debouncer.
+        """
+        ids = [*self.cfg.get(CONF_PRESENCE, []), self.cfg.get(CONF_ARRIVING), *(z.get(CONF_SCHEDULE) for z in self.zone_cfgs)]
+        ids = sorted({i for i in ids if i})
+        if not ids:
+            return lambda: None
+
+        @callback
+        def _changed(event: Event[EventStateChangedData]) -> None:
+            old, new = event.data["old_state"], event.data["new_state"]
+            if old is None or new is None or old.state == new.state:
+                return  # attribute-only updates don't change the decision
+            _LOGGER.debug("%s changed (%s -> %s): running a cycle now", new.entity_id, old.state, new.state)
+            self.hass.async_create_task(self.async_request_refresh())
+
+        return async_track_state_change_event(self.hass, ids, _changed)
 
     async def async_shutdown(self) -> None:
         await self._models_store.async_save(self._models_to_save())

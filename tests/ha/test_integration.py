@@ -219,6 +219,29 @@ async def test_control_on_sends_the_plan_and_off_stops(hass: HomeAssistant, worl
     assert hass.states.get("sensor.ac_optimiser_control_status").state == "off"
 
 
+async def test_arriving_home_acts_at_once_not_at_the_next_poll(hass: HomeAssistant, world, climate_calls) -> None:
+    hass.states.async_set("person.resident", "not_home")
+    hass.states.async_set("climate.living_room", "off", {**HEAD_ATTRS, "temperature": 21, "current_temperature": 20.5})
+    hass.states.async_set("climate.bedroom", "off", {**HEAD_ATTRS, "temperature": 20, "current_temperature": 20})
+    await _setup(hass)
+    await _control(hass, True)
+    # Away: 18.4 is inside the widened band, so nothing to do.
+    assert climate_calls == []
+    assert hass.states.get("sensor.ac_optimiser_proposed_mode").state == "off"
+
+    # Home: no refresh is called and no time passes; the presence change alone runs a cycle.
+    hass.states.async_set("person.resident", "home")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ac_optimiser_proposed_mode").state == "heat"
+    assert ("set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "heat"}) in [(c.service, dict(c.data)) for c in climate_calls]
+
+    # Attribute-only updates don't trigger a cycle.
+    climate_calls.clear()
+    hass.states.async_set("person.resident", "home", {"gps_accuracy": 5})
+    await hass.async_block_till_done()
+    assert climate_calls == []
+
+
 async def test_control_leaves_head_alone_without_room_temperature(hass: HomeAssistant, world, climate_calls) -> None:
     await _setup(hass)
     hass.states.async_set("sensor.lr_temp", "unavailable")
