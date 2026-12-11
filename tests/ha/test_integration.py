@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import time, timedelta
 from typing import Any
 
@@ -58,6 +59,9 @@ def climate_calls(hass: HomeAssistant) -> list[ServiceCall]:
 
 @pytest.fixture
 async def world(hass: HomeAssistant, climate_calls) -> dict[str, Any]:
+    # The sample log goes in the shared testing config folder: start each test without one, so
+    # the status cards' history isn't seeded from earlier tests.
+    shutil.rmtree(hass.config.path(DOMAIN), ignore_errors=True)
     hass.config.latitude, hass.config.longitude = -33.87, 151.21
     head = {"hvac_modes": ["cool", "heat", "dry", "heat_cool", "off"], "min_temp": 18, "max_temp": 30, "target_temp_step": 1}
     hass.states.async_set("climate.living_room", "heat", {**head, "temperature": 21, "current_temperature": 20.5})
@@ -548,6 +552,42 @@ async def test_schedule_card_commands(hass: HomeAssistant, world, hass_ws_client
     await client.send_json_auto_id({"type": f"{DOMAIN}/schedule_changed", "entity_id": "schedule.elsewhere"})
     msg = await client.receive_json()
     assert msg["result"] == {"refreshed": 0}
+
+
+async def test_status_card_timeline(hass: HomeAssistant, world, hass_ws_client, hass_storage) -> None:
+    """The status cards get the timeline for the optimiser an entity belongs to, and it survives a restart."""
+    entry = await _setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/timeline", "entity_id": "sensor.ac_optimiser_bedroom_comfort_target"})
+    msg = await client.receive_json()
+    assert msg["success"], msg
+    data = msg["result"]
+    assert data["zone"] == "bedroom" and data["decision_entity"] == "sensor.ac_optimiser_decision"
+    assert data["control"] == "off"
+    [zone] = data["zones"]
+    assert zone["name"] == "Bedroom"
+    [point] = zone["history"]
+    assert point["T"] == 20.0 and point["b"] == [19.0, 23.0] and "hm" not in point  # head off
+    assert len(zone["prediction"]) == 36  # bands ahead even before the thermal model is confident
+    [system] = data["system"]["history"]
+    assert system["c"] == "off"
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/timeline", "entity_id": "sensor.ac_optimiser_decision"})
+    msg = await client.receive_json()
+    assert [z["id"] for z in msg["result"]["zones"]] == ["living_room", "bedroom"]
+    assert msg["result"]["zone"] is None
+    living = msg["result"]["zones"][0]["history"][0]
+    assert living["w"] == "heat" and living["d"] == "control_off"  # 18.4° is below 19: wanted, but control is off
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/timeline", "entity_id": "sensor.lr_temp"})
+    msg = await client.receive_json()
+    assert not msg["success"] and msg["error"]["code"] == "not_found"
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await client.send_json_auto_id({"type": f"{DOMAIN}/timeline", "entity_id": "sensor.ac_optimiser_decision"})
+    msg = await client.receive_json()
+    assert len(msg["result"]["zones"][0]["history"]) == 2  # kept across the reload, plus the new cycle
 
 
 def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:

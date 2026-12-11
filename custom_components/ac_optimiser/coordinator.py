@@ -51,6 +51,7 @@ from .core.comfort import ComfortSettings
 from .core.control import Command, Controller, ControlSettings, HeadNow, Want
 from .core.decision import DecisionSettings
 from .core.engine import CycleResult, Engine, EngineSettings
+from .core.timeline import Timeline, bands_for, plan_fields, seed_from_samples, system_point, zone_point
 from .core.types import Snapshot, WeatherPoint
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +73,9 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self.engine = Engine([z[CONF_ZONE_ID] for z in self.zone_cfgs], self._settings(opts))
         self._models_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, MODELS_KEY)
         self._state_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._timeline_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.timeline")
+        self.timeline = Timeline()  # what the status cards draw (core/timeline.py)
+        self.prediction: dict[str, Any] | None = None
         self._models_all: dict[str, Any] = {}
         self._forecast: list[WeatherPoint] = []
         self._forecast_raw: list[dict[str, Any]] = []
@@ -120,6 +124,14 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self.engine.load_state(state)
         self.controller = Controller.from_dict(state.get("control"))
         self.engine.in_control = self.controller.enabled
+        self.timeline = Timeline.from_dict(await self._timeline_store.async_load())
+        self.timeline.prune(dt_util.now())
+        if self.timeline.empty:
+            # First start with the cards: rebuild the last day from the sample log.
+            try:
+                self.timeline = await self.hass.async_add_executor_job(self._seed_timeline, dt_util.now())
+            except Exception:  # history is only for the cards
+                _LOGGER.debug("Could not rebuild the timeline from the sample log", exc_info=True)
 
     def _models_to_save(self) -> dict[str, Any]:
         out = dict(self._models_all)
@@ -135,6 +147,16 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     def schedule_save(self) -> None:
         self._models_store.async_delay_save(self._models_to_save, 60)
         self._state_store.async_delay_save(self._state_to_save, 10)
+        self._timeline_store.async_delay_save(self.timeline.as_dict, 120)
+
+    def _seed_timeline(self, now: datetime) -> Timeline:
+        rows: list[dict[str, str]] = []
+        for month in sorted({(now - timedelta(days=2)).strftime("%Y-%m"), now.strftime("%Y-%m")}):
+            path = os.path.join(self.log_dir, f"samples-{month}.csv")
+            if os.path.exists(path):
+                with open(path, newline="", encoding="utf-8") as fh:
+                    rows.extend(csv.DictReader(fh))
+        return seed_from_samples(rows, self.engine.zone_ids, self.engine.settings.comfort, now)
 
     @callback
     def async_watch_triggers(self) -> CALLBACK_TYPE:
@@ -161,6 +183,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     async def async_shutdown(self) -> None:
         await self._models_store.async_save(self._models_to_save())
         await self._state_store.async_save(self._state_to_save())
+        await self._timeline_store.async_save(self.timeline.as_dict())
         await super().async_shutdown()
 
     # -- cached inputs ------------------------------------------------------------
@@ -215,6 +238,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         _, _, cloud = inputs.outdoor_now(self.hass, self.cfg)
         result = self.engine.step(snap, self._schedules, cloud)
         await self._act(result, snap, now)
+        self._record(result, snap, now)
         await self.hass.async_add_executor_job(self._append_sample, result.sample)
         self.schedule_save()
         return result
@@ -242,6 +266,58 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             if new:
                 writer.writeheader()
             writer.writerow(row)
+
+    # -- status cards -------------------------------------------------------------
+    def _record(self, result: CycleResult, snap: Snapshot, now: datetime) -> None:
+        """Add this cycle to the timeline and refresh the prediction. After _act, so a manual
+        change detected this cycle shows as paused. The cards must never break a cycle."""
+        try:
+            self._record_cycle(result, snap, now)
+        except Exception:
+            _LOGGER.warning("Recording the cycle for the status cards failed", exc_info=True)
+            self.prediction = None
+
+    def _record_cycle(self, result: CycleResult, snap: Snapshot, now: datetime) -> None:
+        control = self.controller.status(now)
+        decision = result.decision
+        comfort = self.engine.settings.comfort
+        zones = {}
+        for z in snap.zones:
+            plan = decision.zones[z.zone_id]
+            bands = bands_for(
+                z.zone_id, self._schedules.get(z.zone_id), now, comfort,
+                occupied=snap.occupied, arriving=snap.arriving, nudges=self.engine.nudges,
+            )
+            zones[z.zone_id] = zone_point(now, plan.temp, bands, plan_fields(plan, decision, control), (z.head.hvac_mode, z.head.setpoint))
+        self.timeline.add(now, system_point(now, decision, control), zones)
+        self.prediction = None
+        self.prediction = self.engine.predict_ahead(snap, self._schedules, control=control, decision=decision)
+
+    def card_data(self, zone_id: str | None) -> dict[str, Any]:
+        """What the status cards draw: the timeline, the prediction and the natural change."""
+        names = {z[CONF_ZONE_ID]: z.get(CONF_ZONE_NAME) or z[CONF_ZONE_ID] for z in self.zone_cfgs}
+        drift = self.data.drift if self.data else {}
+        pred = self.prediction or {}
+        zones = []
+        for zid in self.engine.zone_ids:
+            if zone_id is not None and zid != zone_id:
+                continue
+            zones.append(
+                {
+                    "id": zid,
+                    "name": names.get(zid, zid),
+                    "history": self.timeline.zones.get(zid, []),
+                    "prediction": (pred.get("zones") or {}).get(zid),
+                    "natural": [[int(t.timestamp()), round(v, 2)] for t, v in drift.get(zid) or []],
+                }
+            )
+        now = dt_util.now()
+        return {
+            "now": int(now.timestamp()),
+            "control": self.controller.status(now),
+            "zones": zones,
+            "system": {"history": self.timeline.system, "prediction": pred.get("system")},
+        }
 
     # -- control ------------------------------------------------------------------
     async def _act(self, result: CycleResult, snap: Snapshot, now: datetime) -> None:

@@ -5,6 +5,7 @@ observe (learn) -> comfort bands -> energy context -> decide -> sample row
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -16,6 +17,7 @@ from .heads import LagModel, SetpointLearner
 from .savings import SavingsTracker
 from .solar import solar_proxy
 from .thermal import Observation, ThermalLearner, ThermalModel
+from .timeline import bands_for, plan_fields, system_point, zone_point
 from .types import ComfortBand, Snapshot, WeatherPoint, ZoneReading
 
 ACTIVE_MODES = ("heat", "cool", "dry")
@@ -27,6 +29,9 @@ MAX_HEAD_KW_FACTOR = 2.5
 MAX_TWIN_STEP = timedelta(minutes=15)
 PREDICTION_KEEP = 96  # resolved 1 h predictions kept per zone for the rolling error
 AMBIGUOUS_MODES = ("heat_cool", "auto", "fan_only")
+AHEAD = timedelta(hours=6)  # how far the cards' prediction runs
+AHEAD_STEP = timedelta(minutes=10)
+FREE_HOLD = timedelta(hours=1)  # free energy is assumed to last this long; nothing forecasts it
 
 
 @dataclass
@@ -544,6 +549,130 @@ class Engine:
             steps.append((step.total_seconds() / 3600, outdoor, sun, other, 0.0, 0.0))
             times.append(t)
         return list(zip(times, model.simulate(zone.room_temp, steps)))
+
+    def predict_ahead(
+        self, snap: Snapshot, schedules: dict[str, dict[str, Any] | None], *, control: str, decision: Decision | None = None
+    ) -> dict[str, Any]:
+        """The cards' prediction: timeline points (see timeline.py) every 10 minutes for 6 hours.
+
+        With control active this runs the decision logic on simulated rooms, like the twin, on a copy
+        of the decision state so the real state (and with it what is sent to the AC) is untouched.
+        With control off or paused it shows what happens if nothing changes: each head keeps its
+        current mode and setpoint and runs as a thermostat. Room temperatures are left out unless
+        every zone's thermal model is confident; the band and presence fields are always there.
+        Assumes presence stays as it is, and free energy lasts at most ``FREE_HOLD``. ``decision`` is
+        this cycle's real decision: the first step runs what it commanded.
+        """
+        s = self.settings
+        now = snap.time
+        confident = snap.outdoor_temp is not None and all(
+            z.room_temp is not None and self.models[z.zone_id].thermal.model.confident for z in snap.zones
+        )
+        temps: dict[str, float] = {z.zone_id: z.room_temp for z in snap.zones} if confident else {}
+        state = copy.deepcopy(self.state)
+        energy_now = classify(snap.energy, now, s.energy)
+        energy_later = replace(energy_now, free=False, category="unknown", explanation="not forecast")
+        learners = {z: m.setpoint for z, m in self.models.items()}
+        kw: dict[str, float] = {}
+        modes: dict[str, str] = {}
+
+        def thermostats(temps_now: dict[str, float]) -> None:
+            """Control off or paused: each head keeps its mode and setpoint and runs until the room reaches it."""
+            for z in snap.zones:
+                mode = z.head.hvac_mode or "off"
+                running = False
+                if confident and mode in ACTIVE_MODES and z.head.setpoint is not None:
+                    family = "heat" if mode == "heat" else "cool"
+                    target = z.head.setpoint + self.models[z.zone_id].setpoint.bias.get(family, 0.0)
+                    temp = temps_now[z.zone_id]
+                    running = mode == "dry" or (temp < target if family == "heat" else temp > target)
+                modes[z.zone_id] = mode if running else "off"
+                kw[z.zone_id] = self.models[z.zone_id].typical_kw if running else 0.0
+
+        if control != "active":
+            thermostats(temps)
+        elif decision is not None and confident:
+            kw = self.proposed_kw(snap, decision, solar_proxy(now, s.latitude, s.longitude, _interp_weather(snap.forecast, now, snap.outdoor_temp)[1]))
+            modes = {z: p.hvac_mode for z, p in decision.zones.items()}
+        out: dict[str, Any] = {"system": [], "zones": {z.zone_id: [] for z in snap.zones}}
+        t = now
+        while t < now + AHEAD:
+            t += AHEAD_STEP
+            outdoor, cloud = _interp_weather(snap.forecast, t, snap.outdoor_temp) if snap.outdoor_temp is not None else (None, None)
+            sun = solar_proxy(t, s.latitude, s.longitude, cloud)
+            if confident:
+                hours = AHEAD_STEP.total_seconds() / 3600
+                prev = dict(temps)
+                for zid, temp in prev.items():
+                    others = [v for k, v in prev.items() if k != zid]
+                    other = sum(others) / len(others) if others else temp
+                    mode = modes.get(zid, "off")
+                    heat_kw = kw.get(zid, 0.0) if mode == "heat" else 0.0
+                    cool_kw = kw.get(zid, 0.0) if mode == "cool" else 0.0  # dry is left out, as in the twin
+                    rate = self.models[zid].thermal.model.predict_rate([outdoor - temp, sun, other - temp, heat_kw, cool_kw, 1.0])
+                    temps[zid] = temp + rate * hours
+            sim = replace(
+                snap,
+                time=t,
+                outdoor_temp=outdoor,
+                zones=[replace(z, room_temp=round(temps[z.zone_id], 3) if confident else None) for z in snap.zones],
+            )
+            band_fields = {
+                z.zone_id: bands_for(
+                    z.zone_id, schedules.get(z.zone_id), t, s.comfort, occupied=snap.occupied, arriving=snap.arriving, nudges=self.nudges
+                )
+                for z in snap.zones
+            }
+            if control == "active":
+                bands = {
+                    z.zone_id: comfort_band(
+                        z.zone_id, schedules.get(z.zone_id), t, s.comfort,
+                        occupied=snap.occupied, arriving=snap.arriving, nudges=self.nudges,
+                    )
+                    for z in snap.zones
+                }
+                home = {
+                    z.zone_id: comfort_band(z.zone_id, schedules.get(z.zone_id), t, s.comfort, occupied=True, arriving=False, nudges=self.nudges)[0]
+                    for z in snap.zones
+                }
+                drift_cache: dict[str, list[tuple[datetime, float]]] = {}
+
+                def drift_fn(
+                    zone_id: str, horizon: timedelta, sim: Snapshot = sim, sun: float = sun, t: datetime = t, cache: dict = drift_cache
+                ) -> float | None:
+                    if not confident:
+                        return None
+                    if zone_id not in cache:
+                        cache[zone_id] = self.predict_drift(sim, zone_id, sun_now=sun)
+                    traj = cache[zone_id]
+                    return next((v for when, v in traj if when >= t + horizon), traj[-1][1] if traj else None)
+
+                step = decide(
+                    sim,
+                    bands,
+                    energy_now if t - now <= FREE_HOLD else energy_later,
+                    learners,
+                    state,
+                    s.decision,
+                    drift=drift_fn,
+                    future_bands=self._future_bands(sim, schedules, bands),
+                    ac_rate=lambda zid, direction, temp, sim=sim, sun=sun: self.ac_rate(zid, direction, temp, sim, sun),
+                    home_bands=home,
+                )
+                kw = self.proposed_kw(sim, step, sun)
+                modes = {z: p.hvac_mode for z, p in step.zones.items()}
+                out["system"].append(system_point(t, step, control))
+                for z in snap.zones:
+                    fields = plan_fields(step.zones[z.zone_id], step, control)
+                    out["zones"][z.zone_id].append(zone_point(t, temps.get(z.zone_id), band_fields[z.zone_id], fields, None))
+            else:
+                thermostats(temps)
+                for z in snap.zones:
+                    out["zones"][z.zone_id].append(
+                        zone_point(t, temps.get(z.zone_id), band_fields[z.zone_id], {}, (z.head.hvac_mode, z.head.setpoint))
+                    )
+                out["system"].append({"t": int(t.timestamp()), "c": control})
+        return out
 
     # -- logging --------------------------------------------------------------
     def _sample(

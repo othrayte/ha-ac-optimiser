@@ -16,7 +16,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
-from . import card, report
+from . import card, report, status_cards
 from .const import (
     ATTR_DELTA,
     ATTR_HOURS,
@@ -80,6 +80,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_CLEAR_NUDGES, clear, schema=CLEAR_SCHEMA)
     await report.async_setup(hass)
     await card.async_setup(hass)  # after the report, which serves the static files
+    await status_cards.async_setup(hass)
     return True
 
 

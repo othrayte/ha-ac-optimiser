@@ -105,6 +105,11 @@ class ZonePlan:
     hvac_mode: str = "off"  # what we'd command
     setpoint: float | None = None
     notes: list[str] = field(default_factory=list)
+    # Where the zone starts heating/cooling this cycle. They differ from the band edges when an act
+    # moves them: free energy ("free") or pre-conditioning for the next band ("pre"). For the cards.
+    start_low: float | None = None
+    start_high: float | None = None
+    act: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +136,7 @@ class Decision:
     reasons: list[str]
     energy: EnergyContext
     soak: str | None
+    lockout: bool = False  # the reversal lockout is holding the system off this cycle
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -219,6 +225,7 @@ def decide(
             plan.notes.append("no room temperature available")
             continue
         th = thresholds(band, s)
+        plan.start_low, plan.start_high = th.heat_start, th.cool_start
 
         # Free energy: tighten toward the useful side of the (home) band if the forecast says it'll pay off.
         hb = (home_bands or {}).get(zone.zone_id, band)
@@ -229,6 +236,8 @@ def decide(
         elif soak == "heat":
             th.heat_aim = min(hb.high - 0.5, thresholds(hb, s).heat_aim + s.soak_shift)
             th.heat_start = max(th.heat_start, th.heat_aim - 0.3)
+        if (th.heat_start, th.cool_start) != (plan.start_low, plan.start_high):
+            plan.start_low, plan.start_high, plan.act = th.heat_start, th.cool_start, "free"
 
         prev = state.calls.get(zone.zone_id)
         plan.call, plan.urgency, aim, why = _zone_call(temp, th, prev, zone.room_humidity, economy, band, s)
@@ -244,8 +253,13 @@ def decide(
         if plan.call is None and not economy and future_bands and ac_rate:
             pre = _precondition(zone.zone_id, temp, now, future_bands.get(zone.zone_id, []), ac_rate, s, drift)
             if pre:
-                plan.call, plan.target, plan.urgency, note = pre
+                plan.call, plan.target, plan.urgency, note, edge = pre
                 plan.notes.append(note)
+                if plan.call == "heat":
+                    plan.start_low = edge
+                else:
+                    plan.start_high = edge
+                plan.act = "pre"
 
         # Hold off if we're only just outside the band and the room will drift back by itself.
         if plan.call in ("heat", "cool") and prev != plan.call and drift is not None and not any(n.startswith("pre-") for n in plan.notes):
@@ -261,7 +275,7 @@ def decide(
                     plan.notes.append(f"holding off: expected to cool to {future:.1f}° within {mins} min without AC")
                     plan.call, plan.urgency = None, 0.0
 
-    family, arb_reasons = _arbitrate(plans, state, now, s)
+    family, arb_reasons, lockout = _arbitrate(plans, state, now, s)
     reasons.extend(arb_reasons)
 
     any_active = False
@@ -304,7 +318,7 @@ def decide(
         reasons.append(f"energy is free ({energy.explanation}) but nothing useful to do with it")
 
     headline = _headline(plans, names or {})
-    return Decision(now, mode, plans, headline, reasons, energy, "/".join(sorted(soak_used)) or None)
+    return Decision(now, mode, plans, headline, reasons, energy, "/".join(sorted(soak_used)) or None, lockout)
 
 
 def _zone_temp(zone: ZoneReading, override: dict[str, tuple[float | None, str]] | None) -> tuple[float | None, str]:
@@ -349,15 +363,20 @@ def _precondition(
     ac_rate: RateFn,
     s: DecisionSettings,
     drift: DriftFn | None = None,
-) -> tuple[str, float, float, str] | None:
-    """Start early if the next band needs a change we can't make in time."""
+) -> tuple[str, float, float, str, float] | None:
+    """Start early if the next band needs a change we can't make in time.
+
+    Returns (direction, aim, urgency, note, the next band's start edge on that side)."""
     for when, fb in future:
         lead = when - now
         if lead <= timedelta(0) or lead > s.precondition_horizon:
             continue
         th = thresholds(fb, s)
         passive = drift(zone_id, lead) if drift else None  # where the room drifts by then, AC off
-        for direction, gap, aim in (("heat", th.heat_start - t, th.heat_aim), ("cool", t - th.cool_start, th.cool_aim)):
+        for direction, gap, aim, edge in (
+            ("heat", th.heat_start - t, th.heat_aim, th.heat_start),
+            ("cool", t - th.cool_start, th.cool_aim, th.cool_start),
+        ):
             if gap <= 0:
                 continue
             if passive is not None and (
@@ -374,12 +393,13 @@ def _precondition(
                     f"pre-{direction}ing for {local} ({fb.low:g}–{fb.high:g}°): "
                     f"~{int(need.total_seconds() // 60)} min needed at {rate:.1f}°/h"
                 )
-                return direction, aim, 0.3 + gap, note
+                return direction, aim, 0.3 + gap, note, edge
         break  # only the next band change matters
     return None
 
 
-def _arbitrate(plans: dict[str, ZonePlan], state: DecisionState, now: datetime, s: DecisionSettings) -> tuple[str, list[str]]:
+def _arbitrate(plans: dict[str, ZonePlan], state: DecisionState, now: datetime, s: DecisionSettings) -> tuple[str, list[str], bool]:
+    """(family, reasons, held off by the reversal lockout)."""
     reasons: list[str] = []
     totals = {"heat": 0.0, "cool": 0.0}
     has_thermal_cool = False
@@ -396,7 +416,7 @@ def _arbitrate(plans: dict[str, ZonePlan], state: DecisionState, now: datetime, 
         totals["cool"] = 0.0
     wanted = [f for f, v in totals.items() if v > 0]
     if not wanted:
-        return "off", reasons
+        return "off", reasons, False
     if len(wanted) == 1:
         choice = wanted[0]
     else:
@@ -418,8 +438,8 @@ def _arbitrate(plans: dict[str, ZonePlan], state: DecisionState, now: datetime, 
     ):
         mins = int((s.min_reversal - (now - state.last_active_until)).total_seconds() // 60) + 1
         reasons.append(f"waiting {mins} min before switching from {opposite} to {choice}")
-        return "off", reasons
-    return choice, reasons
+        return "off", reasons, True
+    return choice, reasons, False
 
 
 def _setpoint_for(zone: ZoneReading, plan: ZonePlan, learner: SetpointLearner | None, state: DecisionState, s: DecisionSettings) -> float:

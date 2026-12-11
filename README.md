@@ -123,6 +123,55 @@ Saving writes the schedule helper directly, and the optimiser applies the change
 
 Times are the schedule's own, which means the HA server's time zone, shown in your 12- or 24-hour format.
 
+## Optimiser card
+
+![The optimiser card: a day of cooling, with free solar at midday and the prediction after now](docs/images/optimiser-card.png)
+
+A dashboard card for the whole system: what the AC did over the last 24 hours, which rooms needed it, when energy was free, and what the optimiser expects to do over the next 6 hours. It is **AC Optimiser** under **Community cards** on **By card**, and is suggested on **By entity** when you pick the *Decision* sensor.
+
+```yaml
+type: custom:ac-optimiser-card
+entity: sensor.ac_optimiser_decision   # any of the optimiser's entities
+name: AC Optimiser                     # default
+hours_back: 24                         # hours before now (1 to 24)
+hours_ahead: 6                         # hours after now (1 to 6)
+```
+
+- **Header:** the system's mode now, a pill for each room it is for (faded for a room that is waiting), the energy source, and a chip for Active control: *Active*, *Observing* (Active control off) or *Paused* (after a manual change).
+- **AC row:** one block per mode, in HA's climate colours. Free energy is green with a lightning icon, pre-conditioning for a schedule change is purple with a clock, and holding off (the room is expected to return to its band without AC) is grey. Hatching marks times Active control was off. Blocks after "now" are the prediction, drawn faded.
+- **A row per room:** when the room needed heating, cooling or drying. Faded where it wasn't served (waiting for the other mode, the reversal lockout, or Active control off). Diamonds mark schedule changes ahead.
+- **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. The other states are grey blocks.
+
+Hover over anything, or tap it on a touch screen, for a short description.
+
+## Room card
+
+![Two room cards, one idle and one cooling, with the band, the temperature and the prediction](docs/images/room-card.png)
+
+A dashboard card for one room: its temperature, its band, what the optimiser did there and why, and what it expects next. It is **AC Optimiser room** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
+
+```yaml
+type: custom:ac-optimiser-room-card
+entity: sensor.ac_optimiser_living_room_comfort_target   # any of the room's entities
+name: Living Room                                         # default: the room's name
+hours_back: 6                                             # hours before now (1 to 24)
+hours_ahead: 3                                            # hours after now (1 to 6)
+```
+
+- **Lines:** the blue line is where cooling starts and the orange line is where heating starts. The side whose mode is running is drawn strong, with a fade beyond it.
+- **Striped:** the band was loosened: nobody home, or the loose side of a nudge.
+- **Tinted, with an icon:** something tightened the band. A thin dashed line marks where the edge would have been. The tint shows while that mode runs; the icon stays.
+  - Lightning: free energy.
+  - Clock: pre-conditioning for the next schedule block.
+  - Arrow: a nudge.
+  - House: arriving soon.
+  - Thermostat: a manual change, which pauses control. The other side is drawn dashed.
+- **Orange tint with a drop:** drying.
+- **Striped fade:** the room wanted heating or cooling that didn't run (waiting for the other mode, the reversal lockout, or Active control off).
+- **After "now":** *Prediction* (dashed) is what the optimiser expects with its plan, and *Natural change* (dotted) is where the room drifts with the AC off. With Active control off, the prediction is what happens if the heads are left as they are.
+
+The prediction needs a confident thermal model (about 3 days of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
+
 ## Model report: what it has learned
 
 Open any AC Optimiser device (Settings → Devices & services → AC Optimiser) and click **Visit**. This opens a page, not in the sidebar, that shows what the thermal model has learned about each room. It is rebuilt from the live model every time you open it.
