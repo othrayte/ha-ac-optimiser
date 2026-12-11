@@ -1,0 +1,78 @@
+# Agent instructions
+
+AC Optimiser is a Home Assistant custom integration, installed through the HA Marketplace (formerly HACS). See README.md for what it does.
+
+## Checks
+
+```bash
+.venv/bin/python -m pytest tests -q
+.venv/bin/ruff check custom_components tests
+```
+
+## Writing
+
+This applies to commit messages, release notes, README text and comments.
+
+- Say what changed and what the user will notice or has to do. Leave out how hard it was, how good it is, and how it was built, unless the reader needs that to act.
+- Use plain words. Don't write "seamless", "robust", "powerful", "enhanced", "streamlined", "leverage", "comprehensive", "effortless", or "introducing". Don't use emoji.
+- No em dashes. Use a comma, colon, brackets or a new sentence.
+- Use the README's spelling (Australian English: behaviour, colour).
+- One fact per sentence. Don't pad lists to three items, and don't end a section with a summary of itself.
+- Be specific: name the entity, option, action or card key, and give the old and new value.
+- If unsure whether something changed for users, check the diff. Don't guess.
+
+## Commits
+
+- Subject: what changed, from the user's side, in the imperative. Add the version in brackets when the commit sets one: `Decide at once when presence changes (0.3.1)`.
+- Body: why, then what. Keep it short. Mention anything that changes what is sent to the AC.
+- Don't commit personal data: real entity ids, schedules, wake times, addresses, tokens. Tests and docs use made-up names.
+
+## Versions
+
+- The version lives in `custom_components/ac_optimiser/manifest.json` and `VERSION` in `const.py`. Keep them equal.
+- `0.x.y`:
+  - Bump `y` for fixes.
+  - Bump `x` for new features and for anything the user has to act on.
+- The release tag is the version exactly, with no `v` (for example `0.4.0`). The Marketplace shows the tag as the installed version, so it must match the manifest.
+
+## Release notes
+
+GitHub Releases are the changelog. The Marketplace shows them in the update dialog, so write them for someone deciding whether to update. There is no CHANGELOG file.
+
+Write them from `git log <previous tag>..HEAD` and the diff, not from memory. Leave out internal changes such as refactors, tests and tooling, unless they change behaviour.
+
+Sections, in this order. Leave out any that are empty.
+
+1. **Breaking changes.** Anything that needs the user to act, or that changes behaviour they rely on. Examples:
+   - renamed or removed entities, options, actions or card keys;
+   - a config entry migration;
+   - a different default;
+   - anything that makes Active control send different commands to the AC.
+
+   Start each item with the change in bold. Then say what happens on upgrade (migrated automatically, or what to edit by hand).
+2. **New.** One short paragraph per feature, saying what it does for the user, with a link to its README section. Bullets for details only if there are several.
+3. **Fixes.** One line each: the symptom the user saw, then what happens now.
+4. **Other changes.** Smaller behaviour or wording changes users might notice.
+
+End with `**Full changelog**: https://github.com/othrayte/ha-ac-optimiser/compare/<previous>...<new>`.
+
+For a fixes-only release, start with one sentence: "Fixes for 0.4." Then use the sections as above.
+
+Example item:
+
+```markdown
+## Breaking changes
+
+- **The card's `graph: none` is now `show_graph: false`.** Edit the card to switch the graph off again.
+```
+
+## Doing a release
+
+Only when asked. Tags and releases are public and are offered to every install.
+
+1. Pick the version (see Versions) and update the manifest and `const.py`.
+2. Run the checks. Stop if anything fails.
+3. Draft the notes and show them to the user. Change them until they approve.
+4. Commit, then `git tag <version>` and `git push origin main <version>`.
+5. Publish: `gh release create <version> --title <version> --notes-file <file>`.
+6. Check it: `gh release view <version>`. The Marketplace picks it up on its next refresh.
