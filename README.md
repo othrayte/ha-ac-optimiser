@@ -90,7 +90,7 @@ The attributes break the estimate down for today, the last 7 and 30 days, and in
 
 ![Two comfort schedule cards](docs/images/schedule-card.png)
 
-A dashboard card for a zone's comfort schedule. It shows the band now, the next change, and a small graph of the last couple of hours and the next few. Tap it to open the schedule editor. The card comes with the integration, so there is no resource to add. Find it as **Comfort schedule** when adding a card.
+A dashboard card for a zone's comfort schedule. It shows the band now, the next change, and a small graph of the last couple of hours and the next few. Tap it to open the schedule editor. The card comes with the integration, so there is no resource to add. To add it, open **Add to dashboard**. On **By card** it is **Comfort schedule** under **Community cards**. On **By entity** it is suggested when you pick a schedule.
 
 ```yaml
 type: custom:ac-optimiser-schedule-card

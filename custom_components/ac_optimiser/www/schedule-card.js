@@ -1095,5 +1095,8 @@ if (!customElements.get(CARD_TAG)) {
     description: "What a comfort schedule (min/max bands) has just done and will do next. Tap to edit the week.",
     preview: true,
     documentationURL: "https://github.com/othrayte/ha-ac-optimiser#comfort-schedule-card",
+    // Offered in "Add to dashboard" > "By entity" when a schedule is picked.
+    getEntitySuggestion: (hass, entityId) =>
+      entityId.startsWith("schedule.") ? { config: { type: `custom:${CARD_TAG}`, entity: entityId } } : null,
   });
 }
