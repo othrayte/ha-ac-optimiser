@@ -3,8 +3,11 @@
 The schedule format is the response of Home Assistant's ``schedule.get_schedule``
 action for one schedule helper::
 
-    {"monday": [{"from": "07:00:00", "to": "23:59:59.999999",
+    {"monday": [{"from": time(7, 0), "to": time.max,
                  "data": {"min": 19, "max": 23}}], ...}
+
+Called inside Home Assistant the times are ``datetime.time`` objects. Over the
+websocket API they are strings such as ``"07:00:00"``. Both are accepted.
 
 ``data`` may also contain ``target``. Blocks without ``min``/``max`` fall back to
 the configured default band.
@@ -65,13 +68,22 @@ class ComfortSettings:
     home_tolerance: float = 0.0
 
 
-def _parse_time(value: str) -> time:
-    return time.fromisoformat(value)
+def _parse_time(value: time | str) -> time:
+    if isinstance(value, time):
+        return value
+    if str(value).startswith("24:00"):
+        return time.max
+    return time.fromisoformat(str(value))
+
+
+def _hm(value: time | str) -> str:
+    t = _parse_time(value)
+    return "24:00" if t == time.max else t.strftime("%H:%M")
 
 
 def _block_matches(block: dict[str, Any], t: time) -> bool:
-    start = _parse_time(str(block["from"]))
-    end = _parse_time(str(block["to"]))
+    start = _parse_time(block["from"])
+    end = _parse_time(block["to"])
     if end <= start:  # "to" of 00:00 means end of day
         return t >= start
     return start <= t < end
@@ -114,10 +126,11 @@ def base_band(schedule: dict[str, list[dict[str, Any]]] | None, when: datetime, 
     try:
         low = float(data["min"])
         high = float(data["max"])
-        notes.append(f"schedule {block['from'][:5]}–{block['to'][:5]}")
     except (KeyError, TypeError, ValueError):
         low, high = settings.default_low, settings.default_high
         notes.append("default band (no schedule block)")
+    else:
+        notes.append(f"schedule {_hm(block['from'])}–{_hm(block['to'])}")
     if high < low:
         low, high = high, low
     if "target" in data:

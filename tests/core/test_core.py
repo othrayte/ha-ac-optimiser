@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
@@ -53,6 +53,23 @@ def test_schedule_band_and_ideal():
 def test_last_block_until_midnight_matches_late_evening():
     band, _ = comfort_band("lr", SCHEDULE, at(23, 59), ComfortSettings(), occupied=True, arriving=False, nudges=[])
     assert (band.low, band.high) == (19, 23)
+
+
+def test_schedule_with_time_objects():
+    """Inside HA, schedule.get_schedule returns datetime.time values, not strings."""
+    sched = {
+        day: [
+            {"from": time(0, 0), "to": time(7, 0), "data": {"min": 16, "max": 26}},
+            {"from": time(7, 0), "to": time.max, "data": {"min": 19, "max": 23}},
+        ]
+        for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    }
+    band, _ = comfort_band("lr", sched, at(22, 45), ComfortSettings(), occupied=True, arriving=False, nudges=[])
+    assert (band.low, band.high) == (19, 23)
+    assert "schedule 07:00–24:00" in band.notes
+    band, _ = comfort_band("lr", sched, at(3), ComfortSettings(), occupied=True, arriving=False, nudges=[])
+    assert (band.low, band.high) == (16, 26)
+    assert next_schedule_change(sched, at(22)) == at(0, 0, day=11)
 
 
 def test_no_schedule_uses_default_band():

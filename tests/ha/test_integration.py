@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import time, timedelta
 from typing import Any
 
 import pytest
@@ -10,14 +10,15 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ac_optimiser.const import DEFAULT_OPTIONS, DOMAIN
 
-SCHEDULE = {
-    day: [{"from": "00:00:00", "to": "23:59:59.999999", "data": {"min": 19, "max": 23}}]
-    for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-}
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# What schedule.get_schedule returns inside HA: datetime.time values, not the strings
+# shown over the websocket API. test_reads_the_real_schedule_integration checks this.
+SCHEDULE = {day: [{"from": time(0, 0), "to": time.max, "data": {"min": 19, "max": 23}}] for day in DAYS}
 
 GLOBAL = {
     "name": "AC Optimiser",
@@ -500,6 +501,19 @@ async def test_model_report_over_websocket(hass: HomeAssistant, world, hass_ws_c
     # Every device links to the report page.
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert devices and all(d.configuration_url == "homeassistant://ac-optimiser-model" for d in devices)
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the schedule entities' next-change timers
+async def test_reads_the_real_schedule_integration(hass: HomeAssistant, world) -> None:
+    """The bands come from the schedule helpers' min/max, read through HA's own get_schedule."""
+    hass.services.async_remove("schedule", "get_schedule")
+    day = [{"from": "00:00:00", "to": "24:00:00", "data": {"min": 20, "max": 24}}]
+    assert await async_setup_component(
+        hass, "schedule", {"schedule": {name: {"name": name.title(), **dict.fromkeys(DAYS, day)} for name in ("house", "bedroom")}}
+    )
+    await _setup(hass)
+    assert hass.states.get("sensor.ac_optimiser_living_room_band_low").state == "20.0"
+    assert hass.states.get("sensor.ac_optimiser_living_room_band_high").state == "24.0"
 
 
 async def test_schedule_card_commands(hass: HomeAssistant, world, hass_ws_client) -> None:
