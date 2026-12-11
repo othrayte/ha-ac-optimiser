@@ -55,7 +55,7 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
   - **pre-conditioning** works from the start, but assumes a conservative 2 °C/h until it has learned how fast each room really heats or cools;
   - **setpoint correction** starts at zero, so at first the setpoint is the target plus a boost while the room is short of it. Heads typically read warm while heating, so the first heating runs may stop a little early until it has learned that.
 
-**When it decides.** Every 5 minutes, and straight away when presence, the "arriving soon" entity or a zone's schedule changes. Walking in the door gets a decision within seconds, not at the next 5-minute check.
+**When it decides.** Every 5 minutes, and immediately when presence, the "arriving soon" entity or a zone's schedule changes. Arriving home triggers a decision within seconds, not at the next 5-minute cycle.
 
 **What it sends:**
 - Only what differs from what the head is already doing. The mode goes first, then the temperature, as two calls. For dry, only the mode is sent.
@@ -109,7 +109,7 @@ show_fade: true                        # the soft fade outside the band, on the 
 - **Split, delete or copy a block:** use the bar at the top, which stays in view while you scroll. Undo and redo are there too.
 - **Save or discard:** nothing is written until you press **Save**. Close or Cancel throws the edits away.
 
-Saving writes the schedule helper directly, and the optimiser picks the change up at once.
+Saving writes the schedule helper directly, and the optimiser applies the change immediately.
 
 - **Times the schedule doesn't cover** use the optimiser's default band (options *Band low/high when no schedule block applies*). The card and editor draw them with dashed lines.
   - **Changing their temperatures** in the editor makes them real blocks.
@@ -239,7 +239,7 @@ On Settings → Devices & services → **AC Optimiser**:
 - **Remove a zone:** its ⋮ → **Delete**. Only that zone's entities go.
 - **Options:** the **Configure** button, as above.
 
-Every change reloads the optimiser straight away. Learned models are stored per AC head (climate entity), so they survive all of the above, including removing and re-adding a zone.
+Every change reloads the optimiser immediately. Learned models are stored per AC head (climate entity), so they survive all of the above, including removing and re-adding a zone.
 
 Upgrading from 0.1.3 or earlier moves your zones into this layout automatically. Entity ids, history and learned models are kept. The zone entities move from the main device onto one device per zone.
 

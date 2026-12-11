@@ -24,7 +24,7 @@ This applies to commit messages, release notes, README text and comments.
 
 ## Commits
 
-- Subject: what changed, from the user's side, in the imperative. Add the version in brackets when the commit sets one: `Decide at once when presence changes (0.3.1)`.
+- Subject: what changed, from the user's side, in the imperative. Add the version in brackets when the commit sets one: `Decide immediately when presence changes (0.3.1)`.
 - Body: why, then what. Keep it short. Mention anything that changes what is sent to the AC.
 - Don't commit personal data: real entity ids, schedules, wake times, addresses, tokens. Tests and docs use made-up names.
 

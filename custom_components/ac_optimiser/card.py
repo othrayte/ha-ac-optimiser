@@ -7,7 +7,7 @@ only the optimiser knows:
 - ``ac_optimiser/schedule_info``: the band used where a schedule has no block (the editor shows
   those gaps as their own blocks so saving doesn't change what the optimiser does).
 - ``ac_optimiser/schedule_changed``: called after a save so the optimiser picks the new schedule
-  up at once, rather than at its next schedule refresh (editing a later block may change no state).
+  up immediately, rather than at its next schedule refresh (editing a later block may change no state).
 """
 
 from __future__ import annotations
