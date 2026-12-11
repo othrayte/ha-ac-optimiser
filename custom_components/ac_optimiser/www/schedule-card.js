@@ -739,6 +739,8 @@ class ScheduleDialog extends HTMLElement {
     let s = `<defs>${fadeDefs(id)}</defs>`;
     s += `<rect x="${PAD}" y="${TOP}" width="${W - 2 * PAD}" height="${BOT - TOP}" rx="12" fill="var(--plot)"/>`;
     s += `<clipPath id="${cid}"><rect x="${PAD}" y="${TOP}" width="${W - 2 * PAD}" height="${BOT - TOP}" rx="12"/></clipPath>`;
+    // just inside the 1px border: the temperature lines and fades end there, as on the card
+    s += `<clipPath id="${id}-in"><rect x="${PAD + 1}" y="${TOP + 1}" width="${W - 2 * PAD - 2}" height="${BOT - TOP - 2}" rx="11"/></clipPath>`;
     if (interactive) blocks.forEach((b, i) => {
       const x0 = X(b.start), x1 = X(ends(blocks, i));
       s += `<rect class="band${i === sel ? " on" : ""}" x="${x0}" y="${TOP}" width="${x1 - x0}" height="${BOT - TOP}" clip-path="url(#${cid})"/>`;
@@ -760,8 +762,7 @@ class ScheduleDialog extends HTMLElement {
       s += `<text class="bg" x="${tx}" y="${TOP + 12}" text-anchor="${right ? "start" : "end"}">now</text>`;
       reserved.push(right ? [nx - 6, tx + 26, TOP, TOP + 15] : [tx - 26, nx + 6, TOP, TOP + 15]);
     }
-    // fades and lines are clipped to the plot's rounded outline, so line caps and fades never cross its border
-    s += `<g clip-path="url(#${cid})">`;
+    s += `<g clip-path="url(#${id}-in)">`;
     if (this.showFade) blocks.forEach((b, i) => {
       if (isDefault(b, this.info)) return; // default-band times: dashed lines only
       const x0 = X(b.start), w = X(ends(blocks, i)) - x0;
@@ -783,8 +784,8 @@ class ScheduleDialog extends HTMLElement {
       return { x, far: own === lo ? hi : lo };
     };
     const step = (k) => {
-      const l = edge(X(0) + SW, blocks[0][k], around(k, -1));
-      const r = edge(X(1440) - SW, blocks[blocks.length - 1][k], around(k, 1));
+      const l = edge(X(0) + 1 + SW, blocks[0][k], around(k, -1)); // + 1: clear of the border
+      const r = edge(X(1440) - 1 - SW, blocks[blocks.length - 1][k], around(k, 1));
       const pts = blocks.flatMap((b, i) => [[X(b.start), Y(b[k]), b], [X(ends(blocks, i)), Y(b[k]), b]]);
       if (l) pts[0][0] = l.x;
       if (r) pts[pts.length - 1][0] = r.x;
