@@ -69,13 +69,25 @@ Example item:
 - **The card's `graph: none` is now `show_graph: false`.** Edit the card to switch the graph off again.
 ```
 
+## Review before posting
+
+Anything posted publicly (release notes, pull request descriptions, issue or PR comments) must be reviewed by a separate agent before it is shown to the user for approval.
+
+- Start a fresh agent that has not seen the drafting. Give it the draft, this file, and the commit range or diff it describes. Don't give it your reasoning or say what you think is right.
+- Ask it to report findings, not to rewrite. It checks that:
+  - every claim is true against the code and diff;
+  - no user-visible change is missing, and nothing internal is included;
+  - the text follows the Writing and Release notes rules above.
+- Fix what it finds. If the changes are substantial, review again with a new agent.
+- When showing the draft to the user, list the findings and what was changed for each.
+
 ## Doing a release
 
 Only when asked. Tags and releases are public and are offered to every install.
 
 1. Pick the version (see Versions) and update the manifest and `const.py`.
 2. Run the checks. Stop if anything fails.
-3. Draft the notes and show them to the user. Change them until they approve.
+3. Draft the notes, get them reviewed (see Review before posting), then show them to the user. Change them until they approve. Review again if the changes are substantial.
 4. Commit, then `git tag <version>` and `git push origin main <version>`.
 5. Publish: `gh release create <version> --title <version> --notes-file <file>`.
 6. Check it: `gh release view <version>`. The Marketplace picks it up on its next refresh.
