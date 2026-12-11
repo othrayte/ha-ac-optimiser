@@ -41,6 +41,8 @@ GitHub Releases are the changelog. The Marketplace shows them in the update dial
 
 Write them from `git log <previous tag>..HEAD` and the diff, not from memory. Leave out internal changes such as refactors, tests and tooling, unless they change behaviour.
 
+Only describe the integration. Don't add lines about installing, updating or the Marketplace unless this release changes them. Don't add reassurance or framing ("first release", "as always", "under the hood"). Every sentence must say what changed for the user.
+
 Sections, in this order. Leave out any that are empty.
 
 1. **Breaking changes.** Anything that needs the user to act, or that changes behaviour they rely on. Examples:
