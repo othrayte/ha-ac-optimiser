@@ -35,6 +35,7 @@ This applies to commit messages, release notes, README text and comments.
   - Bump `y` for fixes.
   - Bump `x` for new features and for anything the user has to act on.
 - The release tag is the version exactly, with no `v` (for example `0.4.0`). The Marketplace shows the tag as the installed version, so it must match the manifest.
+- A pre-release is the version it leads to plus `bN`, counting from 1 (for example `0.4.1b1`). See Pre-releases.
 
 ## Release notes
 
@@ -48,7 +49,8 @@ Name the features and what they do; the README has the detail. Leave out:
 - how it works ("the integration loads the card", "re-reads the schedule");
 - what a user would assume anyway ("other data is kept", "changes are saved on Save", "times are in the server's time zone");
 - consequences that follow from the feature ("this can change what is sent to the AC");
-- edge cases and small UI behaviour.
+- edge cases and small UI behaviour;
+- advice to check settings or data ("check that each schedule's `min` and `max` are the band you want").
 
 Sections, in this order. Leave out any that are empty.
 
@@ -56,11 +58,11 @@ Sections, in this order. Leave out any that are empty.
    - renamed or removed entities, options, actions or card keys;
    - a config entry migration;
    - a different default;
-   - anything that makes Active control send different commands to the AC.
+   - anything that makes Active control send different commands to the AC, other than a bug fix.
 
    Start each item with the change in bold. Then say what happens on upgrade (migrated automatically, or what to edit by hand).
 2. **New.** One short paragraph per feature, saying what it does for the user, with a link to its README section. Bullets for details only if there are several.
-3. **Fixes.** One line each: the symptom the user saw, then what happens now.
+3. **Fixes.** One line each: the symptom the user saw, then what happens now. A fix that makes the integration do what the README says belongs here, even when it changes what is sent to the AC. Say so in the item.
 4. **Other changes.** Smaller behaviour or wording changes users might notice.
 
 End with `**Full changelog**: https://github.com/othrayte/ha-ac-optimiser/compare/<previous>...<new>`. With no previous tag, link `https://github.com/othrayte/ha-ac-optimiser/commits/<new>` instead.
@@ -106,3 +108,15 @@ Only when asked. Tags and releases are public and are offered to every install.
 4. Commit, then `git tag <version>` and `git push origin main <version>`. If the tag was already pushed but no release was published, and the release must include later commits, ask the user before moving it (`git tag -f <version>`, then `git push -f origin <version>`). Never move the tag of a published release.
 5. Publish: `gh release create <version> --title <version> --notes-file <file>`.
 6. Check it: `gh release view <version>`. The Marketplace picks it up on its next refresh.
+
+## Pre-releases
+
+The Marketplace only installs published releases, not the default branch. To test changes on main on a real HA before a release, publish a pre-release. The Marketplace offers it only to installs that have the repository's **Pre-release** switch on, and only while it is newer than the latest stable release.
+
+Only when asked. Follow Doing a release, with these differences:
+
+1. The version is `x.y.zbN` (see Versions).
+2. The notes start with one sentence: "Pre-release of <x.y.z>, for testing." Then use the usual sections for the changes since the last stable release. Compare the full changelog link against the last stable tag.
+3. Publish with `gh release create <version> --title <version> --prerelease --notes-file <file>`.
+
+For the stable release that follows, set the version to `x.y.z`. Write its notes for everything since the last stable release, not since the pre-release.
