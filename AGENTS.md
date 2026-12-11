@@ -97,6 +97,6 @@ Only when asked. Tags and releases are public and are offered to every install.
 1. Pick the version (see Versions) and update the manifest and `const.py`.
 2. Run the checks. Stop if anything fails.
 3. Draft the notes, get them reviewed (see Review before posting), then show them to the user. Change them until they approve. Review again if the changes are substantial.
-4. Commit, then `git tag <version>` and `git push origin main <version>`.
+4. Commit, then `git tag <version>` and `git push origin main <version>`. If the tag was already pushed but no release was published, and the release must include later commits, ask the user before moving it (`git tag -f <version>`, then `git push -f origin <version>`). Never move the tag of a published release.
 5. Publish: `gh release create <version> --title <version> --notes-file <file>`.
 6. Check it: `gh release view <version>`. The Marketplace picks it up on its next refresh.
