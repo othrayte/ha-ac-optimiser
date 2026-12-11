@@ -18,6 +18,7 @@ This applies to commit messages, release notes, README text and comments.
 - No em dashes. Use a comma, colon, brackets or a new sentence.
 - Use the README's spelling (Australian English: behaviour, colour).
 - One fact per sentence. Don't pad lists to three items, and don't end a section with a summary of itself.
+- Keep a neutral, precise register. Name the subject, because "it" must not be ambiguous. Prefer exact terms ("immediately", "on Save", "every 5 minutes") to conversational ones ("straight away", "kicks in", "under the hood").
 - Be specific: name the entity, option, action or card key, and give the old and new value.
 - If unsure whether something changed for users, check the diff. Don't guess.
 
