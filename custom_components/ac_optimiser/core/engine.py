@@ -34,6 +34,7 @@ class EngineSettings:
     latitude: float
     longitude: float
     standby_w: float = 60.0
+    zone_names: dict[str, str] = field(default_factory=dict)  # zone_id -> display name, for the headline
     comfort: ComfortSettings = field(default_factory=ComfortSettings)
     energy: EnergySettings = field(default_factory=EnergySettings)
     decision: DecisionSettings = field(default_factory=DecisionSettings)
@@ -288,6 +289,7 @@ class Engine:
             future_bands=future,
             ac_rate=lambda zid, direction, temp: self.ac_rate(zid, direction, temp, snap, sun),
             home_bands=home,
+            names=s.zone_names,
         )
         drift = {z.zone_id: drift_cache.get(z.zone_id) or self.predict_drift(snap, z.zone_id, sun_now=sun) for z in snap.zones}
         next_change = {z: next_schedule_change(schedules.get(z), now) for z in self.zone_ids}

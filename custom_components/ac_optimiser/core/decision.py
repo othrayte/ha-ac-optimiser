@@ -199,9 +199,11 @@ def decide(
     future_bands: FutureBands | None = None,
     ac_rate: RateFn | None = None,
     home_bands: dict[str, ComfortBand] | None = None,
+    names: dict[str, str] | None = None,
 ) -> Decision:
     """``home_bands``: the band each zone would have if someone were home. Free energy is
-    used toward these even when away, so the house is comfortable on return at no cost."""
+    used toward these even when away, so the house is comfortable on return at no cost.
+    ``names``: zone_id -> display name for the headline (defaults to the zone_id)."""
     now = snap.time
     s = settings
     reasons: list[str] = []
@@ -301,7 +303,7 @@ def decide(
     elif energy.free:
         reasons.append(f"energy is free ({energy.explanation}) but nothing useful to do with it")
 
-    headline = _headline(mode, plans)
+    headline = _headline(plans, names or {})
     return Decision(now, mode, plans, headline, reasons, energy, "/".join(sorted(soak_used)) or None)
 
 
@@ -435,24 +437,45 @@ def _setpoint_for(zone: ZoneReading, plan: ZonePlan, learner: SetpointLearner | 
     return _round_setpoint(raw, state.last_setpoint.get(zone.zone_id), head.step or 1.0, head.min_temp, head.max_temp, s.setpoint_hysteresis)
 
 
-def _headline(mode: Mode, plans: dict[str, ZonePlan]) -> str:
+def _join(items: list[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _headline(plans: dict[str, ZonePlan], names: dict[str, str]) -> str:
+    """One line for the dashboard, e.g. "Cooling Bedroom to 19° and Living Room to 22°".
+
+    The mode is said once per verb, zones are in config order, and the details (temperatures,
+    setpoints, notes) are left to the attributes.
+    """
+
+    def name(p: ZonePlan) -> str:
+        return names.get(p.zone_id, p.zone_id)
+
     active = [p for p in plans.values() if p.hvac_mode != "off"]
     waiting = [p for p in plans.values() if p.hvac_mode == "off" and p.call]
+    waits = [f"{_join([name(p) for p in waiting if p.call == c])} waiting to {c}" for c in dict.fromkeys(p.call for p in waiting)]
     if not active:
-        if waiting:
-            return "Idle: " + ", ".join(f"{p.zone_id} waiting to {p.call}" for p in waiting)
-        held = [p for p in plans.values() if any(n.startswith("holding off") for n in p.notes)]
+        if waits:
+            return "Idle: " + _join(waits)
+        held = [name(p) for p in plans.values() if any(n.startswith("holding off") for n in p.notes)]
         if held:
-            return "Idle: holding off — " + ", ".join(p.zone_id for p in held) + " will recover without AC"
+            band = "its band" if len(held) == 1 else "their bands"
+            return f"Idle: {_join(held)} will return to {band} without AC"
         return "Idle: all rooms within their bands"
-    parts = []
+
+    groups: dict[str, list[str]] = {}
     for p in active:
-        verb = {"heat": "Heating", "cool": "Cooling", "dry": "Drying"}[p.hvac_mode]
-        extra = ""
-        if any(n.startswith("free energy") for n in p.notes):
-            extra = " (free energy)"
-        elif any(n.startswith("pre-") for n in p.notes):
-            extra = " (" + next(n for n in p.notes if n.startswith("pre-")).split(":")[0] + ")"
-        temp = f"{p.temp:.1f}°" if p.temp is not None else "?"
-        parts.append(f"{verb} {p.zone_id} {temp} → {p.target:.1f}° (set {p.setpoint:g}°){extra}")
-    return "; ".join(parts)
+        verb = {"heat": "heating", "cool": "cooling", "dry": "drying"}[p.hvac_mode]
+        if any(n.startswith("pre-") for n in p.notes):
+            verb = "pre-" + verb
+        groups.setdefault(verb, []).append(name(p) if p.hvac_mode == "dry" else f"{name(p)} to {round(p.target, 1):g}°")
+    phrases = [f"{verb} {_join(items)}" for verb, items in groups.items()]
+    # "and" inside a group would be ambiguous next to an "and" between groups.
+    text = _join(phrases) if all(len(i) == 1 for i in groups.values()) else "; ".join(phrases)
+    if any(n.startswith("free energy") for p in active for n in p.notes):
+        text += " on free energy"
+    text = text[0].upper() + text[1:]
+    if waits:
+        text += ". " + _join(waits)
+    return text

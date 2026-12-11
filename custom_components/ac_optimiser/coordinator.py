@@ -28,6 +28,7 @@ from .const import (
     CONF_WEATHER,
     CONF_WEIGHT,
     CONF_ZONE_ID,
+    CONF_ZONE_NAME,
     DEFAULT_OPTIONS,
     DOMAIN,
     FORECAST_REFRESH,
@@ -86,6 +87,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     def _settings(self, opts: dict[str, Any]) -> EngineSettings:
         weights = {z[CONF_ZONE_ID]: float(z.get(CONF_WEIGHT, 1.0)) for z in self.zone_cfgs}
         return EngineSettings(
+            zone_names={z[CONF_ZONE_ID]: z.get(CONF_ZONE_NAME) or z[CONF_ZONE_ID] for z in self.zone_cfgs},
             latitude=self.hass.config.latitude,
             longitude=self.hass.config.longitude,
             standby_w=float(opts[OPT_AC_STANDBY_W]),

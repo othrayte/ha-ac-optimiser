@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta, timezone
 import pytest
 
 from custom_components.ac_optimiser.core.comfort import ComfortSettings, Nudge, comfort_band, next_schedule_change
-from custom_components.ac_optimiser.core.decision import DecisionSettings, DecisionState, decide
+from custom_components.ac_optimiser.core.decision import DecisionSettings, DecisionState, ZonePlan, _headline, decide
 from custom_components.ac_optimiser.core.energy import EnergySettings, classify
 from custom_components.ac_optimiser.core.engine import Engine, EngineSettings
 from custom_components.ac_optimiser.core.heads import LagModel, SetpointLearner
@@ -252,7 +252,7 @@ def test_free_energy_precools_when_hot_forecast():
 
 def test_hold_off_when_just_outside_and_model_says_it_will_recover():
     d, _ = run(snap(at(9), [zone("lr", 18.7), zone("bed", 21)]), drift=lambda z, h: 19.5)
-    assert d.mode == Mode.OFF and "holding off" in d.headline
+    assert d.mode == Mode.OFF and d.headline == "Idle: lr will return to its band without AC"
     d, _ = run(snap(at(9), [zone("lr", 17.5), zone("bed", 21)]), drift=lambda z, h: 19.5)
     assert d.mode == Mode.HEAT  # too far out to wait
 
@@ -484,3 +484,44 @@ def test_report_evidence_is_kept_and_persisted() -> None:
     # Junk in storage is dropped rather than breaking the load.
     junk = ZoneModels.from_dict({"fit": [[1, 2], "x", [0.1, 0.2, "off"]], "head_samples": {"idle": "nope"}})
     assert junk.thermal.recent == [[0.1, 0.2, "off"]] and junk.head_samples == {}
+
+
+# -- headline ------------------------------------------------------------------
+
+
+def _plan(zid: str, mode: str = "off", target: float = 21.0, call: str | None = None, notes: list[str] | None = None) -> ZonePlan:
+    from custom_components.ac_optimiser.core.types import ComfortBand
+
+    return ZonePlan(zid, 22.0, "room sensor", ComfortBand(19, 23, 21), False, target,
+                    call or (None if mode == "off" else mode), hvac_mode=mode, notes=notes or [])
+
+
+NAMES = {"bed": "Bedroom", "lr": "Living Room", "study": "Study"}
+
+
+@pytest.mark.parametrize(
+    ("plans", "expected"),
+    [
+        ([_plan("bed", "cool", 19), _plan("lr", "cool", 22)], "Cooling Bedroom to 19° and Living Room to 22°"),
+        ([_plan("bed"), _plan("lr", "cool", 22)], "Cooling Living Room to 22°"),
+        ([_plan("lr", "cool", 22), _plan("bed", "dry")], "Cooling Living Room to 22° and drying Bedroom"),
+        ([_plan("bed", "cool", 21, notes=["pre-cooling for 07:00 (19–21°): ..."]), _plan("lr", "cool", 22)],
+         "Pre-cooling Bedroom to 21° and cooling Living Room to 22°"),
+        ([_plan("bed", "heat", 21, notes=["free energy: pre-heating toward 21.0°"]), _plan("lr", "heat", 21.25)],
+         "Heating Bedroom to 21° and Living Room to 21.2° on free energy"),
+        ([_plan("bed", "heat", 20), _plan("lr", call="cool")], "Heating Bedroom to 20°. Living Room waiting to cool"),
+        ([_plan("bed", call="cool"), _plan("lr")], "Idle: Bedroom waiting to cool"),
+        ([_plan("bed", notes=["holding off: expected to cool to 22.5° within 60 min without AC"]), _plan("lr")],
+         "Idle: Bedroom will return to its band without AC"),
+        ([_plan("bed"), _plan("lr")], "Idle: all rooms within their bands"),
+        ([_plan("bed", "cool", 19), _plan("lr", "dry"), _plan("study", "cool", 22)],
+         "Cooling Bedroom to 19° and Study to 22°; drying Living Room"),
+    ],
+)
+def test_headline(plans, expected):
+    assert _headline({p.zone_id: p for p in plans}, NAMES) == expected
+
+
+def test_headline_falls_back_to_zone_id():
+    assert _headline({"lr": _plan("lr", "cool", 22)}, {}) == "Cooling lr to 22°"
+

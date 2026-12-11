@@ -140,7 +140,8 @@ async def test_setup_creates_entities_and_proposes_without_acting(hass: HomeAssi
     decision = hass.states.get("sensor.ac_optimiser_decision")
     assert decision is not None
     # Living room 18.4 is below its 19-23 band: heat it. Bedroom at 20.0 is inside its band.
-    assert decision.state.startswith("Heating living_room")
+    target = decision.attributes["zones"]["living_room"]["target"]
+    assert decision.state == f"Heating Living Room to {target:g}°"
     assert decision.attributes["shadow_mode"] is True
     assert decision.attributes["mode"] == "heat"
     assert hass.states.get("sensor.ac_optimiser_proposed_mode").state == "heat"

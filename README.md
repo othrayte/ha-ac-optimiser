@@ -20,7 +20,7 @@ One brain for a multi-head split system: a single shared mode for all heads, com
 
 On the "AC Optimiser" device:
 
-- `sensor.ac_optimiser_decision`: a one-line headline. Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it.
+- `sensor.ac_optimiser_decision`: a one-line headline, such as "Cooling Bedroom to 19° and Living Room to 22°". Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it.
 - `sensor.ac_optimiser_proposed_mode`: `off` / `heat` / `cool` / `dry`.
 - `sensor.ac_optimiser_marginal_energy_price`: $/kWh for the next kWh of AC, plus a category and an explanation.
 - Per zone, on its own device (e.g. "AC Optimiser Bedroom"):
