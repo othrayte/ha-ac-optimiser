@@ -502,6 +502,39 @@ async def test_model_report_over_websocket(hass: HomeAssistant, world, hass_ws_c
     assert devices and all(d.configuration_url == "homeassistant://ac-optimiser-model" for d in devices)
 
 
+async def test_schedule_card_commands(hass: HomeAssistant, world, hass_ws_client) -> None:
+    """The schedule card asks for the default band, and tells the optimiser when it has saved a schedule."""
+    entry = await _setup(hass)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "default_low": 17.5})
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule_info", "entity_id": "schedule.bedroom"})
+    msg = await client.receive_json()
+    assert msg["success"], msg
+    assert msg["result"] == {"default_low": 17.5, "default_high": 26.0, "zones": ["Bedroom"]}
+    # A schedule no zone uses still gets the built-in defaults, so the card works with any schedule helper.
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule_info", "entity_id": "schedule.elsewhere"})
+    msg = await client.receive_json()
+    assert msg["result"] == {"default_low": 18.0, "default_high": 26.0, "zones": []}
+
+    reads: list[list[str]] = []
+
+    async def get_schedule(call: ServiceCall) -> dict[str, Any]:
+        reads.append(list(call.data["entity_id"]))
+        return {eid: SCHEDULE for eid in call.data["entity_id"]}
+
+    hass.services.async_register("schedule", "get_schedule", get_schedule, supports_response=SupportsResponse.ONLY)
+    # Saved: the cached schedules are dropped and re-read straight away, not at the next 30-minute refresh.
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule_changed", "entity_id": "schedule.house"})
+    msg = await client.receive_json()
+    assert msg["success"] and msg["result"] == {"refreshed": 1}
+    await hass.async_block_till_done()
+    assert reads == [["schedule.bedroom", "schedule.house"]]
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule_changed", "entity_id": "schedule.elsewhere"})
+    msg = await client.receive_json()
+    assert msg["result"] == {"refreshed": 0}
+
+
 def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:
     """(subentry id, device name) an entity is attached to."""
     from homeassistant.helpers import device_registry as dr
