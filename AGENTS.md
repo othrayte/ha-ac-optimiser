@@ -44,6 +44,12 @@ Write them from `git log <previous tag>..HEAD` and the diff, not from memory. Le
 
 Only describe the integration. Don't add lines about installing, updating or the Marketplace unless this release changes them. Don't add reassurance or framing ("first release", "as always", "under the hood"). Every sentence must say what changed for the user.
 
+Name the features and what they do; the README has the detail. Leave out:
+- how it works ("the integration loads the card", "re-reads the schedule");
+- what a user would assume anyway ("other data is kept", "changes are saved on Save", "times are in the server's time zone");
+- consequences that follow from the feature ("this can change what is sent to the AC");
+- edge cases and small UI behaviour.
+
 Sections, in this order. Leave out any that are empty.
 
 1. **Breaking changes.** Anything that needs the user to act, or that changes behaviour they rely on. Examples:
