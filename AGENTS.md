@@ -57,7 +57,15 @@ Sections, in this order. Leave out any that are empty.
 3. **Fixes.** One line each: the symptom the user saw, then what happens now.
 4. **Other changes.** Smaller behaviour or wording changes users might notice.
 
-End with `**Full changelog**: https://github.com/othrayte/ha-ac-optimiser/compare/<previous>...<new>`.
+End with `**Full changelog**: https://github.com/othrayte/ha-ac-optimiser/compare/<previous>...<new>`. With no previous tag, link `https://github.com/othrayte/ha-ac-optimiser/commits/<new>` instead.
+
+The first published release also has a last section, **Added before <version>**, placed before the full changelog link. It has one line per earlier version, saying what that version added, with no introduction.
+
+**Screenshots.** Add a screenshot for each major new feature, such as a new card, dialog or page, in the release notes and in its README section.
+- Use the light theme.
+- Capture from a test HA with made-up names and data. Never use the user's own HA, names, schedules or entity ids.
+- Crop to the feature. Nothing of the page behind may show: no sidebar, user name, URL or other cards.
+- Store the images in `docs/images/`. Link them from the release notes by the tag: `https://raw.githubusercontent.com/othrayte/ha-ac-optimiser/<version>/docs/images/<file>`.
 
 For a fixes-only release, start with one sentence: "Fixes for 0.4." Then use the sections as above.
 
@@ -77,7 +85,8 @@ Anything posted publicly (release notes, pull request descriptions, issue or PR 
 - Ask it to report findings, not to rewrite. It checks that:
   - every claim is true against the code and diff;
   - no user-visible change is missing, and nothing internal is included;
-  - the text follows the Writing and Release notes rules above.
+  - the text follows the Writing and Release notes rules above;
+  - screenshots show no personal data and nothing outside the feature.
 - Fix what it finds. If the changes are substantial, review again with a new agent.
 - When showing the draft to the user, list the findings and what was changed for each.
 

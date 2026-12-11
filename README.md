@@ -88,6 +88,8 @@ The attributes break the estimate down for today, the last 7 and 30 days, and in
 
 ## Comfort schedule card
 
+![Two comfort schedule cards](docs/images/schedule-card.png)
+
 A dashboard card for a zone's comfort schedule. It shows the band now, the next change, and a small graph of the last couple of hours and the next few. Tap it to open the schedule editor. The card comes with the integration, so there is no resource to add. Find it as **Comfort schedule** when adding a card.
 
 ```yaml
@@ -101,12 +103,14 @@ show_graph: true                       # false: just the values
 show_fade: true                        # the soft fade outside the band, on the card and in the editor
 ```
 
+![The schedule editor in the Weekends view, with an uncovered block selected](docs/images/schedule-editor.png)
+
 **The editor** shows the week as one row (Daily), weekdays and weekend (Weekends), or each day (7 day).
 
 - **Select a block:** tap it.
 - **Change its limits:** drag the blue pill (upper limit) or the orange pill (lower limit).
 - **Move its start or end:** drag the arrows on its edges.
-- **Split, delete or copy a block:** use the bar at the top, which stays in view while you scroll. Undo and redo are there too.
+- **Split or delete a block, or copy a row to other days:** use the bar at the top, which stays in view while you scroll. Undo and redo are there too.
 - **Save or discard:** nothing is written until you press **Save**. Close or Cancel throws the edits away.
 
 Saving writes the schedule helper directly, and the optimiser applies the change immediately.

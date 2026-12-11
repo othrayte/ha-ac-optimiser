@@ -760,6 +760,8 @@ class ScheduleDialog extends HTMLElement {
       s += `<text class="bg" x="${tx}" y="${TOP + 12}" text-anchor="${right ? "start" : "end"}">now</text>`;
       reserved.push(right ? [nx - 6, tx + 26, TOP, TOP + 15] : [tx - 26, nx + 6, TOP, TOP + 15]);
     }
+    // fades and lines are clipped to the plot's rounded outline, so line caps and fades never cross its border
+    s += `<g clip-path="url(#${cid})">`;
     if (this.showFade) blocks.forEach((b, i) => {
       if (isDefault(b, this.info)) return; // default-band times: dashed lines only
       const x0 = X(b.start), w = X(ends(blocks, i)) - x0;
@@ -790,7 +792,7 @@ class ScheduleDialog extends HTMLElement {
       if (r && r.far !== null) pts.push([r.x, Y(r.far), null]);
       return stepLines(pts, this.info, k === "max" ? "var(--cool)" : "var(--heat)", [l, r].filter((e) => e && e.seg).map((e) => e.seg));
     };
-    s += step("max") + step("min");
+    s += step("max") + step("min") + "</g>";
     // The selected band's edge knobs: outside each edge unless that would hang off the row, then tucked inside;
     // if the two would overlap they shrink and stack (start edge above the middle, end edge below).
     const knobs = [];
