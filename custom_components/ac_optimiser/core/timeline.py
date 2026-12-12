@@ -161,39 +161,93 @@ def _f(v: Any) -> float | None:
         return None
 
 
+Points = tuple[dict[str, Any], dict[str, dict[str, Any]]]  # one cycle: the system point and the zone points
+
+
+def sample_points(row: dict[str, str], zone_ids: list[str], settings: ComfortSettings) -> Points | None:
+    """Approximate points from one row of the per-cycle sample CSV. The CSV doesn't record nudges,
+    wants, acts or the control status, so those are left out and the cards draw what the heads did."""
+    try:
+        when = datetime.fromisoformat(row["time"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    t = int(when.timestamp())
+    energy = row.get("energy") or None
+    feed_in = _f(row.get("feed_in_price"))
+    free = energy == "curtailed" or (energy == "exporting" and feed_in is not None and feed_in <= 0)
+    system = _drop_defaults({"t": t, "f": 1 if free else 0, "en": energy})
+    occupied = row.get("occupied") == "1"
+    arriving = row.get("arriving") == "1"
+    zones: dict[str, dict[str, Any]] = {}
+    for zid in zone_ids:
+        lo, hi = _f(row.get(f"{zid}_band_low")), _f(row.get(f"{zid}_band_high"))
+        if lo is None or hi is None:
+            continue
+        p: dict[str, Any] = {"t": t, "T": _r(_f(row.get(f"{zid}_room"))), "b": [lo, hi]}
+        if row.get(f"{zid}_economy") == "1":
+            widen = settings.away_widen
+            p["h"] = [round(lo + widen, 2), round(hi - widen, 2)]
+            p["pr"] = "away"
+        elif not occupied and arriving:
+            p["pr"] = "arriving"
+        p["hm"] = row.get(f"{zid}_head_mode") or None
+        p["hs"] = _r(_f(row.get(f"{zid}_head_setpoint")))
+        zones[zid] = _drop_defaults(p)
+    return system, zones
+
+
 def seed_from_samples(rows: list[dict[str, str]], zone_ids: list[str], settings: ComfortSettings, now: datetime) -> Timeline:
-    """Rebuild an approximate timeline from the per-cycle sample CSV, so the cards have history
-    straight after an update. The CSV doesn't record nudges, wants, acts or the control status, so
-    those are left out and the cards draw what the heads did."""
+    """Rebuild an approximate timeline from the sample CSV, so the cards have history straight after an update."""
     tl = Timeline()
-    cutoff = now - SEED_FROM
+    cutoff, end = int((now - SEED_FROM).timestamp()), int(now.timestamp())
     for row in rows:
-        try:
-            when = datetime.fromisoformat(row["time"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if when < cutoff or when > now:
-            continue
-        energy = row.get("energy") or None
-        feed_in = _f(row.get("feed_in_price"))
-        free = energy == "curtailed" or (energy == "exporting" and feed_in is not None and feed_in <= 0)
-        system = _drop_defaults({"t": int(when.timestamp()), "f": 1 if free else 0, "en": energy})
-        occupied = row.get("occupied") == "1"
-        arriving = row.get("arriving") == "1"
-        zones: dict[str, dict[str, Any]] = {}
-        for zid in zone_ids:
-            lo, hi = _f(row.get(f"{zid}_band_low")), _f(row.get(f"{zid}_band_high"))
-            if lo is None or hi is None:
-                continue
-            p: dict[str, Any] = {"t": int(when.timestamp()), "T": _r(_f(row.get(f"{zid}_room"))), "b": [lo, hi]}
-            if row.get(f"{zid}_economy") == "1":
-                widen = settings.away_widen
-                p["h"] = [round(lo + widen, 2), round(hi - widen, 2)]
-                p["pr"] = "away"
-            elif not occupied and arriving:
-                p["pr"] = "arriving"
-            p["hm"] = row.get(f"{zid}_head_mode") or None
-            p["hs"] = _r(_f(row.get(f"{zid}_head_setpoint")))
-            zones[zid] = _drop_defaults(p)
-        tl.add(now, system, zones)
+        pts = sample_points(row, zone_ids, settings)
+        if pts and cutoff <= pts[0]["t"] <= end:
+            tl.add(now, *pts)
     return tl
+
+
+def decision_points(attrs: dict[str, Any], settings: ComfortSettings, control: str | None = None) -> Points | None:
+    """The points of one recorded Decision sensor state. Newer states carry them in ``card_point``.
+    Older states are converted, with the Control status sensor's state at the time if known: they
+    have no nudges or acts, and "waiting" stands for a lockout too."""
+    stored = attrs.get("card_point")
+    if isinstance(stored, dict) and isinstance(stored.get("system"), dict):
+        return stored["system"], dict(stored.get("zones") or {})
+    try:
+        t = int(datetime.fromisoformat(attrs["time"]).timestamp())
+    except (KeyError, TypeError, ValueError):
+        return None
+    if control not in ("active", "paused", "off"):
+        control = "off" if attrs.get("shadow_mode") else "active"
+    energy = attrs.get("energy") or {}
+    system = _drop_defaults(
+        {"t": t, "m": attrs.get("mode"), "f": 1 if energy.get("free") else 0, "en": energy.get("category"), "s": attrs.get("soak")}
+    ) | {"c": control}
+    actual = attrs.get("actual") or {}
+    zones: dict[str, dict[str, Any]] = {}
+    for zid, z in (attrs.get("zones") or {}).items():
+        lo, hi = _f(z.get("band_low")), _f(z.get("band_high"))
+        if lo is None or hi is None:
+            continue
+        want = z.get("wants")
+        p: dict[str, Any] = {"t": t, "T": _r(_f(z.get("temperature"))), "b": [lo, hi], "m": z.get("hvac_mode"), "w": want}
+        if z.get("economy"):
+            widen = settings.away_widen
+            p["h"] = [round(lo + widen, 2), round(hi - widen, 2)]
+            p["pr"] = "away"
+        if want:
+            target = _f(z.get("target"))
+            p["g"] = None if target is None else round(target, 1)
+            if control == "off":
+                p["d"] = "control_off"
+            elif control == "paused":
+                p["d"] = "paused"
+            elif p["m"] == "off":
+                p["d"] = "waiting"
+        if any(str(n).startswith("holding off") for n in z.get("notes") or []):
+            p["ho"] = 1
+        head = actual.get(zid) or {}
+        p["hm"], p["hs"] = head.get("hvac_mode"), _r(_f(head.get("setpoint")))
+        zones[zid] = _drop_defaults(p)
+    return system, zones

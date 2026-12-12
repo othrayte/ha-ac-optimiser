@@ -57,7 +57,7 @@ Sections, in this order. Leave out any that are empty.
 1. **Breaking changes.** Anything that needs the user to act, or that changes behaviour they rely on. Examples:
    - renamed or removed entities, options, actions or card keys;
    - a config entry migration;
-   - a different default;
+   - a different default that changes what the integration does (a card default that only changes how something looks is an other change);
    - anything that makes Active control send different commands to the AC, other than a bug fix.
 
    Start each item with the change in bold. Then say what happens on upgrade (migrated automatically, or what to edit by hand).

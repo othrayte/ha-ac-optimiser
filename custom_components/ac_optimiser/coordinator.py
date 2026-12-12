@@ -51,7 +51,7 @@ from .core.comfort import ComfortSettings
 from .core.control import Command, Controller, ControlSettings, HeadNow, Want
 from .core.decision import DecisionSettings
 from .core.engine import CycleResult, Engine, EngineSettings
-from .core.timeline import Timeline, bands_for, plan_fields, seed_from_samples, system_point, zone_point
+from .core.timeline import Timeline, bands_for, plan_fields, sample_points, seed_from_samples, system_point, zone_point
 from .core.types import Snapshot, WeatherPoint
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self._state_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._timeline_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.timeline")
         self.timeline = Timeline()  # what the status cards draw (core/timeline.py)
+        self.card_point: dict[str, Any] | None = None  # this cycle's timeline points
         self.prediction: dict[str, Any] | None = None
         self._models_all: dict[str, Any] = {}
         self._forecast: list[WeatherPoint] = []
@@ -157,6 +158,41 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
                 with open(path, newline="", encoding="utf-8") as fh:
                     rows.extend(csv.DictReader(fh))
         return seed_from_samples(rows, self.engine.zone_ids, self.engine.settings.comfort, now)
+
+    def sample_history(self, start: datetime, end: datetime, zone_id: str | None) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        """Timeline points from the sample log between start and end, for the dialog's older times. Runs in an executor."""
+        system: list[dict[str, Any]] = []
+        zones: dict[str, list[dict[str, Any]]] = {}
+        ids = [z for z in self.engine.zone_ids if zone_id is None or z == zone_id]
+        a, b = int(start.timestamp()), int(end.timestamp())
+        month = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)  # every month the range touches
+        while month <= end:
+            path = os.path.join(self.log_dir, f"samples-{month.strftime('%Y-%m')}.csv")
+            if os.path.exists(path):
+                with open(path, newline="", encoding="utf-8") as fh:
+                    for row in csv.DictReader(fh):
+                        pts = sample_points(row, ids, self.engine.settings.comfort)
+                        if pts and a <= pts[0]["t"] < b:
+                            system.append(pts[0])
+                            for zid, p in pts[1].items():
+                                zones.setdefault(zid, []).append(p)
+            month = (month + timedelta(days=32)).replace(day=1)
+        return system, zones
+
+    def first_sample_time(self) -> int | None:
+        """When the sample log starts, in unix seconds. Runs in an executor."""
+        try:
+            names = sorted(n for n in os.listdir(self.log_dir) if n.startswith("samples-") and n.endswith(".csv"))
+        except OSError:
+            return None
+        for name in names:
+            with open(os.path.join(self.log_dir, name), newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    try:
+                        return int(datetime.fromisoformat(row["time"]).timestamp())
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        return None
 
     @callback
     def async_watch_triggers(self) -> CALLBACK_TYPE:
@@ -276,6 +312,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         except Exception:
             _LOGGER.warning("Recording the cycle for the status cards failed", exc_info=True)
             self.prediction = None
+            self.card_point = None
 
     def _record_cycle(self, result: CycleResult, snap: Snapshot, now: datetime) -> None:
         control = self.controller.status(now)
@@ -289,7 +326,9 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
                 occupied=snap.occupied, arriving=snap.arriving, nudges=self.engine.nudges,
             )
             zones[z.zone_id] = zone_point(now, plan.temp, bands, plan_fields(plan, decision, control), (z.head.hvac_mode, z.head.setpoint))
-        self.timeline.add(now, system_point(now, decision, control), zones)
+        system = system_point(now, decision, control)
+        self.timeline.add(now, system, zones)
+        self.card_point = {"system": system, "zones": zones}  # recorded with the Decision sensor
         self.prediction = None
         self.prediction = self.engine.predict_ahead(snap, self._schedules, control=control, decision=decision)
 

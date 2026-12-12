@@ -3,19 +3,26 @@
 The script is loaded on every dashboard, like the schedule card. ``ac_optimiser/timeline`` gives a
 card what it draws for the optimiser an entity belongs to: the timeline (core/timeline.py), the
 prediction and the natural change. With a zone's entity it returns that zone only.
+
+``ac_optimiser/history`` gives the dialog older times as it scrolls back: the points recorded with
+the Decision sensor, as far back as the recorder keeps them, then the sample log before that.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, VERSION
+from .core.timeline import decision_points
 from .report import STATIC_URL
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,30 +30,107 @@ CARDS_URL = f"{STATIC_URL}/status-cards.js?v={VERSION}"
 _DATA_KEY = f"{DOMAIN}_status_cards_registered"
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/timeline", vol.Required("entity_id"): str})
-@callback
-def _ws_timeline(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+def _resolve(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> tuple[Any, str | None, str | None, str | None] | None:
+    """The coordinator, zone, Decision sensor and Control status sensor for the entity in msg, or None after sending an error."""
     reg = er.async_get(hass)
     ent = reg.async_get(msg["entity_id"])
     entry = next((e for e in hass.config_entries.async_loaded_entries(DOMAIN) if ent and e.entry_id == ent.config_entry_id), None)
     if ent is None or entry is None:
         connection.send_error(msg["id"], "not_found", f"{msg['entity_id']} is not an AC Optimiser entity")
-        return
+        return None
     coord = entry.runtime_data
     zone = next((z for z, sub in coord.zone_subentry.items() if sub == ent.config_subentry_id), None) if ent.config_subentry_id else None
+    return coord, zone, reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_decision"), reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_control_status"
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/timeline", vol.Required("entity_id"): str})
+@callback
+def _ws_timeline(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    found = _resolve(hass, connection, msg)
+    if found is None:
+        return
+    coord, zone, decision, _ = found
     data = coord.card_data(zone)
     data["zone"] = zone
-    # The cards refetch when this entity updates (once per cycle).
-    data["decision_entity"] = reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_decision")
+    data["decision_entity"] = decision  # the cards refetch when this entity updates (once per cycle)
     connection.send_result(msg["id"], data)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/history",
+        vol.Required("entity_id"): str,
+        vol.Required("start"): vol.Coerce(int),
+        vol.Required("end"): vol.Coerce(int),
+    }
+)
+@websocket_api.async_response
+async def _ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Timeline points from start to end (unix seconds), and when the oldest data starts."""
+    found = _resolve(hass, connection, msg)
+    if found is None:
+        return
+    coord, zone, decision, control = found
+    start, end = dt_util.as_local(dt_util.utc_from_timestamp(msg["start"])), dt_util.as_local(dt_util.utc_from_timestamp(msg["end"]))
+    system, zones = [], {}
+    try:
+        system, zones = await _recorded(hass, coord, decision, control, zone, start, end)
+    except Exception:  # the dialog falls back to the sample log
+        _LOGGER.debug("Could not read the Decision sensor's history", exc_info=True)
+    first = system[0]["t"] if system else int(end.timestamp())
+    if first > start.timestamp() + 900:  # older than the recorder keeps
+        old_system, old_zones = await hass.async_add_executor_job(coord.sample_history, start, dt_util.as_local(dt_util.utc_from_timestamp(first)), zone)
+        system = old_system + system
+        for zid, pts in old_zones.items():
+            zones[zid] = pts + zones.get(zid, [])
+    oldest = await hass.async_add_executor_job(coord.first_sample_time)
+    if system and (oldest is None or system[0]["t"] < oldest):
+        oldest = system[0]["t"]
+    connection.send_result(msg["id"], {"system": system, "zones": zones, "oldest": oldest})
+
+
+async def _recorded(
+    hass: HomeAssistant, coord: Any, decision: str | None, control: str | None, zone: str | None, start: datetime, end: datetime
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Points from the recorded states of the Decision sensor, oldest first, one per cycle. States
+    recorded before it carried its points also need the Control status sensor's state at the time."""
+    if decision is None or "recorder" not in hass.config.components:
+        return [], {}
+    from homeassistant.components.recorder import get_instance, history
+
+    ids = [decision] + ([control] if control else [])
+    states = await get_instance(hass).async_add_executor_job(
+        partial(history.get_significant_states, hass, start, end, ids, significant_changes_only=False)  # every cycle, not only new headlines
+    )
+    changes = [(st.last_updated.timestamp(), st.state) for st in states.get(control, [])] if control else []
+    system: list[dict[str, Any]] = []
+    zones: dict[str, list[dict[str, Any]]] = {}
+    a, b = int(start.timestamp()), int(end.timestamp())
+    i, status = 0, None
+    for st in states.get(decision, []):
+        when = st.last_updated.timestamp()
+        while i < len(changes) and changes[i][0] <= when + 5:  # written in the same cycle, just after the decision
+            status = changes[i][1]
+            i += 1
+        pts = decision_points(dict(st.attributes), coord.engine.settings.comfort, status)
+        if pts is None or not a <= pts[0]["t"] < b or (system and pts[0]["t"] <= system[-1]["t"]):
+            continue
+        system.append(pts[0])
+        for zid, p in pts[1].items():
+            if zone is None or zid == zone:
+                zones.setdefault(zid, []).append(p)
+    return system, zones
+
+
 async def async_setup(hass: HomeAssistant) -> None:
-    """Register the command and load the cards on every dashboard. Once per HA run."""
+    """Register the commands and load the cards on every dashboard. Once per HA run."""
     if hass.data.get(_DATA_KEY):
         return
     hass.data[_DATA_KEY] = True
     websocket_api.async_register_command(hass, _ws_timeline)
+    websocket_api.async_register_command(hass, _ws_history)
     if getattr(hass, "http", None) is None or "frontend" not in hass.config.components:
         return
     try:

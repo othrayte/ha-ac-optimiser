@@ -256,6 +256,8 @@ class DecisionSensor(AcOptimiserEntity, SensorEntity):
         attrs["next_schedule_change"] = {
             z: t.isoformat() if t else None for z, t in self.coordinator.data.next_change.items()
         }
+        if self.coordinator.card_point:
+            attrs["card_point"] = self.coordinator.card_point  # the status cards' history comes from the recorder
         return attrs
 
 

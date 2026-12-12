@@ -20,7 +20,7 @@ One brain for a multi-head split system: a single shared mode for all heads, com
 
 On the "AC Optimiser" device:
 
-- `sensor.ac_optimiser_decision`: a one-line headline, such as "Cooling Bedroom to 19° and Living Room to 22°". Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it.
+- `sensor.ac_optimiser_decision`: a one-line headline, such as "Cooling Bedroom to 19° and Living Room to 22°". Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it. `card_point` is what the status cards draw for this cycle; HA records it, and the cards' larger view reads it back for older times.
 - `sensor.ac_optimiser_proposed_mode`: `off` / `heat` / `cool` / `dry`.
 - `sensor.ac_optimiser_marginal_energy_price`: $/kWh for the next kWh of AC, plus a category and an explanation.
 - Per zone, on its own device (e.g. "AC Optimiser Bedroom"):
@@ -100,7 +100,7 @@ icon: mdi:calendar-clock               # default
 hours_back: 2                          # graph window: hours before now
 hours_ahead: 4                         #   and after now
 show_graph: true                       # false: just the values
-show_fade: true                        # the soft fade outside the band, on the card and in the editor
+show_fade: false                       # the soft fade outside the band, on the card and in the editor
 ```
 
 ![The schedule editor in the Weekends view, with an uncovered block selected](docs/images/schedule-editor.png)
@@ -140,7 +140,7 @@ hours_ahead: 6                         # hours after now (1 to 6)
 - **Header:** the system's mode now, a pill for each room it is for (faded for a room that is waiting), the energy source, and a chip for Active control: *Active*, *Observing* (Active control off) or *Paused* (after a manual change).
 - **AC row:** one block per mode, in HA's climate colours. Free energy is green with a lightning icon, pre-conditioning for a schedule change is purple with a clock, and holding off (the room is expected to return to its band without AC) is grey. Hatching marks times Active control was off. Blocks after "now" are the prediction, drawn faded.
 - **A row per room:** when the room needed heating, cooling or drying. Faded where it wasn't served (waiting for the other mode, the reversal lockout, or Active control off). Diamonds mark schedule changes ahead.
-- **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. The other states are grey blocks.
+- **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. Blue while solar is exported or the battery charges. The other states are grey.
 
 Hover over anything, or tap it on a touch screen, for a short description.
 
@@ -156,7 +156,10 @@ entity: sensor.ac_optimiser_living_room_comfort_target   # any of the room's ent
 name: Living Room                                         # default: the room's name
 hours_back: 6                                             # hours before now (1 to 24)
 hours_ahead: 3                                            # hours after now (1 to 6)
+show_controls: false                                      # cooler and warmer buttons around the band
 ```
+
+With `show_controls: true`, a cooler (−) and a warmer (+) button go either side of the band, next to the temperature. While the room is nudged, the band is in the heating or cooling colour with the time left under it; tap it to go back to the schedule. On a card too narrow for the buttons (about 290 px), a faint ± follows the band; tap the band to open the buttons in a small popup. These do the same as the room's *cooler*, *warmer* and *clear nudges* buttons.
 
 - **Lines:** the blue line is where cooling starts and the orange line is where heating starts. The side whose mode is running is drawn strong, with a fade beyond it.
 - **Striped:** the band was loosened: nobody home, or the loose side of a nudge.
@@ -170,7 +173,36 @@ hours_ahead: 3                                            # hours after now (1 t
 - **Striped fade:** the room wanted heating or cooling that didn't run (waiting for the other mode, the reversal lockout, or Active control off).
 - **After "now":** *Prediction* (dashed) is what the optimiser expects with its plan, and *Natural change* (dotted) is where the room drifts with the AC off. With Active control off, the prediction is what happens if the heads are left as they are.
 
-The prediction needs a confident thermal model (about 3 days of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
+The prediction needs every room's thermal model to be confident (about 3 days of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
+
+## Larger view
+
+![The larger view of a room card: the band, the temperature, the values in force and clock times](docs/images/room-dialog.png)
+
+Tap or click the optimiser card or a room card to open a larger view, like HA's own entity dialogs.
+
+- **Controls:** the room view has the cooler and warmer buttons around the band. While nudged, the band shows the time left under it; tap it to go back to the schedule. The optimiser view has the Active control switch, **Resume** while paused, and **Clear all nudges**.
+- **Clock times** along the bottom.
+- **Values:** the room view labels the edge in force with its temperature. The optimiser view shows each room's target in its row and an icon for the energy source.
+- **Wide view:** the expand button widens the dialog at the same scale, so it shows more hours.
+- **Scrolling back:** drag or scroll the graph to see older times, up to 31 days back. Older times load a day at a time: first from HA's recorder (10 days unless `purge_keep_days` is set), then from the sample log. Times from the sample log show what the heads did, without the reasons. Times recorded before this version have none of the room card's tinted marks (free energy, pre-conditioning, nudges, arriving soon, manual changes), and show a lockout as waiting.
+- The gear button opens the AC Optimiser device page.
+
+![The larger view of the optimiser card, with the Active control switch and a row per room](docs/images/optimiser-dialog.png)
+
+## Targets card
+
+![Two targets cards: one room on its schedule, one nudged a degree warmer](docs/images/targets-card.png)
+
+A small card for one room's comfort band, with cooler (−) and warmer (+) buttons. Each press nudges the band by 1 °C for the nudge duration (3 h by default), as the room's *cooler* and *warmer* buttons do, and nudges add up. While the room is nudged, the icon and the band are in the heating or cooling colour, and triangles after the band show by how much: one to three for 1 to 3 °C (up for warmer, down for cooler), or one three-tier triangle for 4 °C or more. Tap the band to go back to the schedule. The time left until the band is back on the schedule shows at the top right, as H:mm. It is **AC Optimiser targets** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
+
+```yaml
+type: custom:ac-optimiser-targets-card
+entity: sensor.ac_optimiser_living_room_comfort_target   # the room's comfort target
+name: Living Room                                         # default: the room's name
+```
+
+Tap the name or icon to open the comfort target's dialog.
 
 ## Model report: what it has learned
 

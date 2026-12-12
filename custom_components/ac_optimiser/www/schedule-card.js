@@ -11,7 +11,7 @@
 //   hours_back: 2            # graph window around now
 //   hours_ahead: 4
 //   show_graph: true         # false: just the values
-//   show_fade: true          # the soft fade outside the band, here and in the editor
+//   show_fade: false         # the soft fade outside the band, here and in the editor
 //
 // Times are the schedule's own (the HA server's time zone), shown in the user's 12/24 h format.
 
@@ -50,11 +50,19 @@ function toMin(s, roundUp = false) {
 }
 const hhmmss = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}:00`;
 
+// Widen [lo, hi] to at least `span`, centred on `target` where the data allows: the data always stays in view.
+function fitSpan(lo, hi, span, target) {
+  if (hi - lo >= span) return [lo, hi];
+  const mid = target == null || !isFinite(target) ? (lo + hi) / 2 : target;
+  const start = Math.min(lo, Math.max(hi - span, mid - span / 2));
+  return [start, start + span];
+}
+
 // Temperature scale: the schedule is in the user's unit, so limits and steps follow it.
 function scale(hass) {
   const unit = hass?.config?.unit_system?.temperature || "°C";
   const f = unit === "°F";
-  return { unit, tMin: f ? 50 : 10, tMax: f ? 95 : 35, step: f ? 1 : 0.5, pad: f ? 5 : 3, span: f ? 20 : 12, cardSpan: f ? 10 : 6 };
+  return { unit, tMin: f ? 50 : 10, tMax: f ? 95 : 35, step: f ? 1 : 0.5, pad: f ? 5 : 3, span: f ? 20 : 12, cardSpan: f ? 14 : 8 };
 }
 
 // The schedule runs on the HA server's clock: "now" as (weekday 0 = Monday, minutes since midnight) there.
@@ -220,7 +228,7 @@ class ScheduleCard extends HTMLElement {
 
   static getStubConfig(hass) {
     const entity = Object.keys(hass?.states || {}).find((e) => e.startsWith("schedule."));
-    return { entity: entity || "", hours_back: 2, hours_ahead: 4, show_graph: true, show_fade: true };
+    return { entity: entity || "", hours_back: 2, hours_ahead: 4, show_graph: true, show_fade: false };
   }
 
   static getConfigForm() {
@@ -240,7 +248,7 @@ class ScheduleCard extends HTMLElement {
           { name: "hours_ahead", default: 4, selector: { number: { min: 1, max: 48, step: 1, mode: "box", unit_of_measurement: "h" } } },
         ] },
         { name: "show_graph", default: true, selector: { boolean: {} } },
-        { name: "show_fade", default: true, selector: { boolean: {} } },
+        { name: "show_fade", default: false, selector: { boolean: {} } },
       ],
       computeLabel: (s) => LABELS[s.name],
       computeHelper: (s) => (s.name === "show_fade" ? "Also applies in the editor this card opens" : undefined),
@@ -252,7 +260,7 @@ class ScheduleCard extends HTMLElement {
       throw new Error("Choose a schedule helper (entity: schedule.…)");
     }
     const changed = !this._config || this._config.entity !== config.entity;
-    this._config = { hours_back: 2, hours_ahead: 4, show_graph: true, show_fade: true, ...config };
+    this._config = { hours_back: 2, hours_ahead: 4, show_graph: true, show_fade: false, ...config };
     if (changed) {
       this._week = null;
       this._info = null;
@@ -336,7 +344,7 @@ class ScheduleCard extends HTMLElement {
       hass: this._hass,
       entityId: this._config.entity,
       title: this._config.name || st?.attributes?.friendly_name || this._config.entity,
-      showFade: this._config.show_fade !== false,
+      showFade: this._config.show_fade === true,
       raw: this._raw,
       info: this._info,
       onClosed: (saved) => {
@@ -404,12 +412,8 @@ class ScheduleCard extends HTMLElement {
     const end = (i) => (i + 1 < segs.length ? segs[i + 1][0] : b);
     const X = (m) => ((m - a) / (b - a)) * W;
     const vals = segs.flatMap(([, s]) => [s.min, s.max]);
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (hi - lo < sc.cardSpan) {
-      const p = (sc.cardSpan - (hi - lo)) / 2;
-      lo -= p;
-      hi += p;
-    }
+    // At least cardSpan tall, with the band now in the middle where the schedule allows.
+    const [lo, hi] = fitSpan(Math.min(...vals), Math.max(...vals), sc.cardSpan, (cur.min + cur.max) / 2);
     const bb = body.getBoundingClientRect();
     const rows = [...body.querySelectorAll(".info > .value, .info > .next")].map((r) => {
       const rb = r.getBoundingClientRect();
@@ -430,7 +434,7 @@ class ScheduleCard extends HTMLElement {
     const step = (key, color) => stepLines(segs.flatMap(([m, s], i) => [[X(m), Y(s[key]), s], [X(end(i)), Y(s[key]), s]]), this._info, color);
     const uid = "c" + (this._uid ||= Math.random().toString(36).slice(2, 8));
     let g = `<defs>${fadeDefs(uid)}</defs>`;
-    if (cfg.show_fade !== false) segs.forEach(([m, s], i) => {
+    if (cfg.show_fade === true) segs.forEach(([m, s], i) => {
       if (isDefault(s, this._info)) return; // default-band times: dashed lines only
       const x0 = X(m), w = X(end(i)) - x0;
       g += `<rect x="${x0}" y="${Y(s.min)}" width="${w}" height="${FADE_H}" fill="url(#${uid}-gh)"/><rect x="${x0}" y="${Y(s.max) - FADE_H}" width="${w}" height="${FADE_H}" fill="url(#${uid}-gc)"/>`;

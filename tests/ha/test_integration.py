@@ -590,6 +590,62 @@ async def test_status_card_timeline(hass: HomeAssistant, world, hass_ws_client, 
     assert len(msg["result"]["zones"][0]["history"]) == 2  # kept across the reload, plus the new cycle
 
 
+async def test_status_card_history_from_the_sample_log(hass: HomeAssistant, world, hass_ws_client) -> None:
+    """Without the recorder the dialog's older times come from the sample log, and the Decision sensor carries the cycle's points."""
+    await _setup(hass)
+    attrs = hass.states.get("sensor.ac_optimiser_decision").attributes
+    assert attrs["card_point"]["zones"]["bedroom"]["b"] == [19.0, 23.0]
+    t = attrs["card_point"]["system"]["t"]
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/history", "entity_id": "sensor.ac_optimiser_bedroom_comfort_target", "start": t - 3600, "end": t + 60}
+    )
+    msg = await client.receive_json()
+    assert msg["success"], msg
+    data = msg["result"]
+    assert [p["t"] for p in data["system"]] == [t]
+    assert list(data["zones"]) == ["bedroom"]
+    assert data["zones"]["bedroom"][0]["b"] == [19.0, 23.0]
+    assert data["oldest"] == t
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/history", "entity_id": "sensor.ac_optimiser_decision", "start": t - 7200, "end": t - 3600})
+    msg = await client.receive_json()
+    assert msg["result"] == {"system": [], "zones": {}, "oldest": t}
+
+
+async def test_sample_history_across_a_month_boundary(hass: HomeAssistant, world) -> None:
+    """A range from late on the last day of a month into the next reads both months' files."""
+    import csv
+    import os
+    from datetime import datetime
+
+    from homeassistant.util import dt as dt_util
+
+    entry = await _setup(hass)
+    coord = entry.runtime_data
+    tz = dt_util.get_default_time_zone()
+    times = [datetime(2026, 1, 31, 23, 0, tzinfo=tz), datetime(2026, 2, 1, 1, 0, tzinfo=tz)]
+
+    def write(folder: str) -> None:
+        """Replace the sample log with one row in each month, copied from the cycle at setup."""
+        with open(os.path.join(folder, os.listdir(folder)[0]), newline="", encoding="utf-8") as fh:
+            row = next(csv.DictReader(fh))
+        shutil.rmtree(folder)
+        os.makedirs(folder)
+        for when in times:
+            with open(os.path.join(folder, f"samples-{when:%Y-%m}.csv"), "w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(row))
+                writer.writeheader()
+                writer.writerow(dict(row, time=when.isoformat()))
+
+    await hass.async_add_executor_job(write, coord.log_dir)
+    system, zones = await hass.async_add_executor_job(
+        coord.sample_history, datetime(2026, 1, 31, 22, 0, tzinfo=tz), datetime(2026, 2, 1, 2, 0, tzinfo=tz), None
+    )
+    assert [p["t"] for p in system] == [int(w.timestamp()) for w in times]
+    assert all(len(pts) == 2 for pts in zones.values())
+
+
 def _zone_of(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:
     """(subentry id, device name) an entity is attached to."""
     from homeassistant.helpers import device_registry as dr
@@ -701,3 +757,5 @@ async def test_add_change_and_remove_zone(hass: HomeAssistant, world) -> None:
     assert [z["zone_id"] for z in entry.runtime_data.zone_cfgs] == ["living_room", "bedroom"]
     assert hass.states.get("sensor.ac_optimiser_study_proposed_setpoint") is None
     assert hass.states.get("sensor.ac_optimiser_bedroom_comfort_target") is not None
+
+

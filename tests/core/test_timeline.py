@@ -10,7 +10,15 @@ import pytest
 from custom_components.ac_optimiser.core.comfort import ComfortSettings, Nudge
 from custom_components.ac_optimiser.core.decision import DecisionState
 from custom_components.ac_optimiser.core.engine import Engine, EngineSettings
-from custom_components.ac_optimiser.core.timeline import Timeline, bands_for, plan_fields, seed_from_samples
+from custom_components.ac_optimiser.core.timeline import (
+    Timeline,
+    bands_for,
+    decision_points,
+    plan_fields,
+    seed_from_samples,
+    system_point,
+    zone_point,
+)
 from custom_components.ac_optimiser.core.types import EnergyReading, WeatherPoint
 
 from .test_core import LAT, LON, SCHEDULE, _confident, at, run, snap, zone
@@ -163,6 +171,36 @@ def test_seed_from_the_sample_log():
     assert lr[0] == {"t": int(at(10).timestamp()), "T": 22.5, "b": [19.0, 23.0], "hm": "cool", "hs": 21.0}
     assert lr[1]["h"] == [19.0, 23.0] and lr[1]["pr"] == "away"
     assert "T" not in lr[2]
+
+
+def test_points_from_a_recorded_decision():
+    """Newer Decision states carry their points; older ones convert to the same points, less what they didn't record."""
+    fc = [WeatherPoint(at(12) + timedelta(hours=h), 25 + h) for h in range(8)]
+    s = snap(at(12), [zone("lr", 24.0, "cool", 22), zone("bed", 20.6)], forecast=fc)
+    d, _ = run(s)
+    settings = ComfortSettings(ideal=21)
+    live_system = system_point(at(12), d, "active")
+    live_zones = {}
+    for z in s.zones:
+        bands = bands_for(z.zone_id, SCHEDULE, at(12), settings, occupied=True, arriving=False, nudges=[])
+        live_zones[z.zone_id] = zone_point(at(12), d.zones[z.zone_id].temp, bands, plan_fields(d.zones[z.zone_id], d, "active"),
+                                           (z.head.hvac_mode, z.head.setpoint))
+    attrs = d.as_dict() | {"shadow_mode": False, "actual": {z.zone_id: {"hvac_mode": z.head.hvac_mode, "setpoint": z.head.setpoint} for z in s.zones}}
+
+    stored = decision_points(attrs | {"card_point": {"system": live_system, "zones": live_zones}}, settings)
+    assert stored == (live_system, live_zones)
+
+    system, zones = decision_points(attrs, settings)
+    assert system == live_system
+    assert live_zones["lr"]["w"] == "cool"
+    for zid, p in live_zones.items():
+        assert zones[zid] == {k: v for k, v in p.items() if k not in ("e", "a", "n")}, zid
+
+    system, zones = decision_points(attrs | {"shadow_mode": True}, settings)
+    assert system["c"] == "off" and zones["lr"]["d"] == "control_off"
+    system, zones = decision_points(attrs, settings, "paused")
+    assert system["c"] == "paused" and zones["lr"]["d"] == "paused"
+    assert decision_points({"time": "not a time"}, settings) is None
 
 
 def test_prediction_holds_off_when_the_real_decision_does():
