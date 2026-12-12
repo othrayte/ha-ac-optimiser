@@ -24,6 +24,7 @@ from .const import (
     CONF_ARRIVING,
     CONF_CLIMATE,
     CONF_PRESENCE,
+    CONF_ROOM_TEMP,
     CONF_SCHEDULE,
     CONF_WEATHER,
     CONF_WEIGHT,
@@ -335,6 +336,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     def card_data(self, zone_id: str | None) -> dict[str, Any]:
         """What the status cards draw: the timeline, the prediction and the natural change."""
         names = {z[CONF_ZONE_ID]: z.get(CONF_ZONE_NAME) or z[CONF_ZONE_ID] for z in self.zone_cfgs}
+        cfgs = {z[CONF_ZONE_ID]: z for z in self.zone_cfgs}
         drift = self.data.drift if self.data else {}
         pred = self.prediction or {}
         zones = []
@@ -348,6 +350,9 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
                     "history": self.timeline.zones.get(zid, []),
                     "prediction": (pred.get("zones") or {}).get(zid),
                     "natural": [[int(t.timestamp()), round(v, 2)] for t, v in drift.get(zid) or []],
+                    # the cards show the room's temperature live, between cycles
+                    "temp_entity": cfgs.get(zid, {}).get(CONF_ROOM_TEMP),
+                    "climate_entity": cfgs.get(zid, {}).get(CONF_CLIMATE),
                 }
             )
         now = dt_util.now()

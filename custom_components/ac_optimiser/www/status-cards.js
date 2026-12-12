@@ -12,6 +12,7 @@
 //   hours_back: 6
 //   hours_ahead: 3
 //   show_controls: false                         # cooler / warmer nudges around the band
+//   show_natural: true                           # the natural change line after "now"
 //
 //   type: custom:ac-optimiser-card
 //   entity: sensor.ac_optimiser_decision         # any AC Optimiser entity
@@ -354,9 +355,11 @@ const CSS = `
 `;
 
 // The room graph: the band and what moved it, the temperature, the natural change and the prediction.
-// o: { d, zone, now, a, b, W, TOP, H, uid, f (°F), labels (the values of the edges in force) }.
+// o: { d, zone, now, a, b, W, TOP, H, uid, f (°F), labels (the values of the edges in force), natural (false: no
+// natural change line) }.
 function roomGraph(o) {
   const { d, zone, now, a, b, W, TOP, H, uid } = o;
+  const naturalPts = o.natural === false ? [] : zone.natural || [];
   const X = (t) => ((t - a) / (b - a)) * W;
     // Control status at a point: from the system point recorded with it. Points rebuilt from the sample log
     // have none, so they show what the heads did.
@@ -384,7 +387,7 @@ function roomGraph(o) {
 
     // Scale to the home band (nudged); a widened band is clipped at the graph's edges.
     const temps = hist.filter((p) => p.t >= a && p.T != null).map((p) => p.T)
-      .concat(pred.filter((p) => p.T != null).map((p) => p.T), (zone.natural || []).map((p) => p[1]));
+      .concat(pred.filter((p) => p.T != null).map((p) => p.T), naturalPts.map((p) => p[1]));
     const vals = temps.concat(segs.flatMap(({ p }) => {
       const home = p.h || p.b, n = p.n || 0;
       return [home[0] + n, home[1] + n];
@@ -593,7 +596,7 @@ function roomGraph(o) {
     s += hit(linePts, "");
     const lastT = last?.T;
     if (lastT != null) {
-      const natural = [[now, lastT], ...(zone.natural || []).filter((q) => q[0] > now && q[0] <= b)];
+      const natural = [[now, lastT], ...naturalPts.filter((q) => q[0] > now && q[0] <= b)];
       if (natural.length > 1) {
         s += `<path d="${path(natural)}" fill="none" stroke="var(--secondary-text-color)" stroke-width="1.5" stroke-dasharray="1 3" stroke-linecap="round"/>`;
         s += hit(natural, "Natural change: ");
@@ -608,14 +611,23 @@ function roomGraph(o) {
 }
 
 // The room's mode now, its temperature and its band.
-function roomInfo(g, unit, goal) {
+// The room's temperature now: its sensor, else the head's own reading, else the last cycle's. The timeline only
+// moves once a cycle, and a cycle can run before the sensor is up (after a restart).
+function liveTemp(hass, zone) {
+  const val = (v) => (v == null || v === "" || isNaN(+v) ? null : +v);
+  const sensor = hass?.states?.[zone?.temp_entity], head = hass?.states?.[zone?.climate_entity];
+  const last = zone?.history?.[zone.history.length - 1];
+  return val(sensor?.state) ?? val(head?.attributes?.current_temperature) ?? last?.T ?? null;
+}
+
+function roomInfo(g, unit, goal, temp = g.last?.T) {
   const { last, controlAt } = g;
   const mode = last ? shown(last, controlAt(last.t)) : "off";
   const goalTip = last?.w && last.g != null && (last.w === "cool" || last.w === "heat") && mode === last.w
     ? `${VERB[mode]} to ${deg(last.g)}` : VERB[mode] || "Idle";
   const band = last?.b;
   return `<div class="info"><span class="temp"><span class="mode">${htmlIcon(MODE_ICON[mode] || MDI.homeThermometer, MODE_ICON[mode] ? COL[mode] : "var(--state-icon-color)")}</span>
-    <span class="value">${last?.T == null ? "–" : last.T.toFixed(1)}</span><span class="unit">${esc(unit)}</span></span>
+    <span class="value">${temp == null ? "–" : temp.toFixed(1)}</span><span class="unit">${esc(unit)}</span></span>
     ${goal != null ? goal : band ? `<span class="goal" data-tip="${esc(goalTip)}">${num(band[0])} – ${deg(band[1])}</span>` : ""}</div>`;
 }
 
@@ -1150,7 +1162,7 @@ class StatusCard extends HTMLElement {
 
 // ======================================================================================= room card
 class RoomCard extends StatusCard {
-  static defaults = { hours_back: 6, hours_ahead: 3 };
+  static defaults = { hours_back: 6, hours_ahead: 3, show_controls: false, show_natural: true };
 
   static getStubConfig(hass) {
     return { entity: findEntity(hass, "comfort_target") || "", hours_back: 6, hours_ahead: 3 };
@@ -1159,8 +1171,10 @@ class RoomCard extends StatusCard {
   static getConfigForm() {
     const form = configForm("Any of the room's AC Optimiser entities", 6, 3);
     form.schema.push({ name: "show_controls", default: false, selector: { boolean: {} } });
+    form.schema.push({ name: "show_natural", default: true, selector: { boolean: {} } });
     const label = form.computeLabel;
-    form.computeLabel = (s) => (s.name === "show_controls" ? "Nudge controls" : label(s));
+    const LABEL = { show_controls: "Nudge controls", show_natural: "Natural change line" };
+    form.computeLabel = (s) => LABEL[s.name] || label(s);
     return form;
   }
 
@@ -1184,10 +1198,10 @@ class RoomCard extends StatusCard {
     if (!W) return;
     const unit = hass.config?.unit_system?.temperature || "°C";
     const now = this._now(), a = now - cfg.hours_back * 3600, b = now + cfg.hours_ahead * 3600;
-    const g = roomGraph({ d, zone, now, a, b, W, TOP: 18, H: 92, uid: `r${this._uid}`, f: unit === "°F" });
+    const g = roomGraph({ d, zone, now, a, b, W, TOP: 18, H: 92, uid: `r${this._uid}`, f: unit === "°F", natural: cfg.show_natural !== false });
     const goal = cfg.show_controls ? roomTargets(hass, cfg.entity) : null;
     this._nudgeWide = goal;
-    card.innerHTML = `${header}${roomInfo(g, unit, goal)}
+    card.innerHTML = `${header}${roomInfo(g, unit, goal, liveTemp(hass, zone))}
       <svg class="graph" viewBox="0 0 ${W} ${g.Hh}" width="${W}" height="${g.Hh}" style="margin-top:2px;margin-bottom:-1px">${g.s}${nowMark(g.X(now), g.Hh, W).svg}</svg>`;
     // − band + in one line when it fits next to the temperature; otherwise the band and the Nudge button.
     const info = card.querySelector(".info"), ctl = info?.querySelector(".cctl");
@@ -1249,8 +1263,9 @@ class RoomCard extends StatusCard {
   }
 
   _watch() {
-    const ids = deviceEntities(this._hass, this._config?.entity);
-    return [ids.comfort_target];
+    const ids = deviceEntities(this._hass, this._config?.entity), d = this._data;
+    const zone = d?.zones?.find((z) => z.id === d.zone);
+    return [ids.comfort_target, zone?.temp_entity, zone?.climate_entity].filter(Boolean);
   }
 
   // The larger view: 12 hours to a normal dialog's width; a wider dialog shows more, and older times scroll.
@@ -1262,10 +1277,10 @@ class RoomCard extends StatusCard {
     const now = this._now(), b = now + cfg.hours_ahead * 3600, pxPerS = NORMAL_W / (12 * 3600);
     const a = Math.min(zone.history[0]?.t ?? now, b - viewW / pxPerS);
     const W = Math.round((b - a) * pxPerS);
-    const g = roomGraph({ d, zone, now, a, b, W, TOP: 26, H: 236, uid: `rd${this._uid}`, f: unit === "°F", labels: true });
+    const g = roomGraph({ d, zone, now, a, b, W, TOP: 26, H: 236, uid: `rd${this._uid}`, f: unit === "°F", labels: true, natural: cfg.show_natural !== false });
     const Hh = g.Hh + 4, mark = nowMark(g.X(now), Hh, W);
     const svg = `<svg class="graph" viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}">${g.s}${timeAxis({ a, b, X: g.X, y: Hh - 3, W, fmt: clock(hass), mark })}${mark.svg}</svg>`;
-    return { crumb: "AC Optimiser", title: cfg.name || zone.name, info: roomInfo(g, unit, nudgeState(hass, cfg.entity) ? "" : null), plot: svg, controls: targetControls(hass, cfg.entity), a, b, pxPerS, device: this._config.entity };
+    return { crumb: "AC Optimiser", title: cfg.name || zone.name, info: roomInfo(g, unit, nudgeState(hass, cfg.entity) ? "" : null, liveTemp(hass, zone)), plot: svg, controls: targetControls(hass, cfg.entity), a, b, pxPerS, device: this._config.entity };
   }
 }
 
@@ -1374,8 +1389,8 @@ const DIALOG_CSS = `
      The scrollbar sits in the dialog's bottom margin, below the clock times: an overlay scrollbar in the padding, a
      classic one under what is left of it (refresh sets the padding). */
   .scroller { flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; direction: rtl;
-    scrollbar-color: var(--scrollbar-thumb-color, rgba(128, 128, 128, .5)) transparent; padding-bottom: 14px; margin-bottom: -14px; cursor: grab; }
-  .scroller.drag { cursor: grabbing; user-select: none; }
+    scrollbar-color: var(--scrollbar-thumb-color, rgba(128, 128, 128, .5)) transparent; padding-bottom: 14px; margin-bottom: -14px; }
+  .scroller.drag { user-select: none; }
   .scroller > * { direction: ltr; }
   .scroller svg { display: block; }
   .controls-slot .controls { padding: 12px 0 4px; }

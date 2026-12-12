@@ -566,6 +566,7 @@ async def test_status_card_timeline(hass: HomeAssistant, world, hass_ws_client, 
     assert data["control"] == "off"
     [zone] = data["zones"]
     assert zone["name"] == "Bedroom"
+    assert zone["temp_entity"] == "sensor.bed_temp" and zone["climate_entity"] == "climate.bedroom"  # shown live
     [point] = zone["history"]
     assert point["T"] == 20.0 and point["b"] == [19.0, 23.0] and "hm" not in point  # head off
     assert len(zone["prediction"]) == 36  # bands ahead even before the thermal model is confident

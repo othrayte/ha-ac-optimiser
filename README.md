@@ -148,7 +148,7 @@ Hover over anything, or tap it on a touch screen, for a short description.
 
 ![Two room cards, one idle and one cooling, with the band, the temperature and the prediction](docs/images/room-card.png)
 
-A dashboard card for one room: its temperature, its band, what the optimiser did there and why, and what it expects next. It is **AC Optimiser room** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
+A dashboard card for one room: its temperature, its band, what the optimiser did there and why, and what it expects next. The temperature is the room sensor's current value (the head's own reading if the room has no sensor); the graph moves on every 5-minute cycle. It is **AC Optimiser room** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
 
 ```yaml
 type: custom:ac-optimiser-room-card
@@ -157,6 +157,7 @@ name: Living Room                                         # default: the room's 
 hours_back: 6                                             # hours before now (1 to 24)
 hours_ahead: 3                                            # hours after now (1 to 6)
 show_controls: false                                      # cooler and warmer buttons around the band
+show_natural: true                                        # the natural change line after "now"
 ```
 
 With `show_controls: true`, a cooler (−) and a warmer (+) button go either side of the band, next to the temperature. While the room is nudged, the band is in the heating or cooling colour with the time left under it; tap it to go back to the schedule. On a card too narrow for the buttons (about 290 px), a faint ± follows the band; tap the band to open the buttons in a small popup. These do the same as the room's *cooler*, *warmer* and *clear nudges* buttons.
@@ -171,7 +172,7 @@ With `show_controls: true`, a cooler (−) and a warmer (+) button go either sid
   - Thermostat: a manual change, which pauses control. The other side is drawn dashed.
 - **Orange tint with a drop:** drying.
 - **Striped fade:** the room wanted heating or cooling that didn't run (waiting for the other mode, the reversal lockout, or Active control off).
-- **After "now":** *Prediction* (dashed) is what the optimiser expects with its plan, and *Natural change* (dotted) is where the room drifts with the AC off. With Active control off, the prediction is what happens if the heads are left as they are.
+- **After "now":** *Prediction* (dashed) is what the optimiser expects with its plan, and *Natural change* (dotted) is where the room drifts with the AC off (`show_natural: false` hides it). With Active control off, the prediction is what happens if the heads are left as they are.
 
 The prediction needs every room's thermal model to be confident (about 3 days of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
 
