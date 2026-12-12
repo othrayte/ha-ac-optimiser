@@ -61,7 +61,7 @@ def test_preconditioning_moves_the_edge_to_the_next_band():
 
 
 def test_why_a_want_is_not_served():
-    state = DecisionState(family="off", family_since=at(11, 55), last_active_family="cool", last_active_until=at(11, 55))
+    state = DecisionState(family="off", family_since=at(11, 57), last_active_family="cool", last_active_until=at(11, 57))
     d, _ = run(snap(at(12), [zone("lr", 18.5), zone("bed", 21)]), state=state)
     assert d.lockout
     assert plan_fields(d.zones["lr"], d, "active")["d"] == "lockout"

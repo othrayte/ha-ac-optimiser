@@ -8,7 +8,7 @@ One brain for a multi-head split system: a single shared mode for all heads, com
 
 | Problem | How |
 | --- | --- |
-| Two heads on one outdoor unit can't heat and cool at once | One system mode (heat / cool / dry / off). When rooms disagree, the higher weighted need wins. There is a minimum dwell time and a 15-minute reversal lockout. The other head waits, and the reason sensor says so. |
+| Two heads on one outdoor unit can't heat and cool at once | One system mode (heat / cool / dry / off). When rooms disagree, the higher weighted need wins. There is a minimum dwell time and a 5-minute reversal lockout. The other head waits, and the reason sensor says so. |
 | Less conditioning when away, but not none | Each zone's schedule band (min/max) is widened by `away_widen` on each side while nobody is home. An "arriving soon" entity, for example `timer.precondition_house`, restores the full band. |
 | Use solar that would otherwise be curtailed | Every kWh is priced at its opportunity cost: import price, feed-in forgone, value of stored battery energy, or ~0 when the battery is full and export isn't wanted. On free energy, if the forecast says it will help, it pre-cools or pre-heats toward the useful side of the band. |
 | The head's sensor isn't the room | Per head, it learns where the room settles relative to the setpoint (per mode) and sends a compensated setpoint. It also learns how the head's own reading tracks the room, for diagnostics and as a fallback when the room sensor drops out. |
@@ -142,7 +142,7 @@ hours_ahead: 6                         # hours after now (1 to 6)
 - **A row per room:** when the room needed heating, cooling or drying. Faded where it wasn't served (waiting for the other mode, the reversal lockout, or Active control off). Diamonds mark schedule changes ahead.
 - **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. Blue while solar is exported or the battery charges. Grey while importing from the grid or the battery supplies the house. No block while balanced (nothing flowing to or from the grid or the battery) or when there is no data.
 
-Hover over anything, or tap it on a touch screen, for a short description.
+Hover over anything, or tap it in the larger view, for a short description.
 
 ## Room card
 

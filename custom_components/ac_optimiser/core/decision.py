@@ -36,7 +36,7 @@ class DecisionSettings:
     recover: float = 1.0  # after leaving the band, recover this far back inside it
     overshoot: float = 0.2  # stop this far past the recovery point
     min_mode_dwell: timedelta = timedelta(minutes=20)
-    min_reversal: timedelta = timedelta(minutes=15)
+    min_reversal: timedelta = timedelta(minutes=5)
     dry_on: float = 65.0
     dry_off: float = 58.0
     boost_gain: float = 0.7

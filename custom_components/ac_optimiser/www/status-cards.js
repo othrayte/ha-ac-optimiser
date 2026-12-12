@@ -88,6 +88,7 @@ const COL = {
 };
 const MODE_ICON = { cool: MDI.snowflake, heat: MDI.fire, dry: MDI.waterPercent, heat_cool: MDI.sunSnowflake, fan_only: MDI.fan };
 const VERB = { cool: "Cooling", heat: "Heating", dry: "Drying", heat_cool: "Heat/cool", fan_only: "Fan" };
+const VERBING = { cool: "cooling", heat: "heating", dry: "drying" };
 const RUNNING = ["cool", "heat", "dry", "heat_cool", "fan_only"];
 const AC_ICON = { dry: MDI.waterPercent, fan_only: MDI.fan, free: MDI.lightning, pre: MDI.clockFast, hold: MDI.timerSand };
 const WAIT = { waiting: (w) => `Waiting to ${w}`, lockout: () => "Lockout", control_off: () => "Active control off", paused: () => "Paused after a manual change" };
@@ -716,7 +717,7 @@ function optGraph(o) {
   for (const z of zones) {
     label(z.name, y + 1, LANE);
     const zh = z.history.slice(Math.max(0, z.history.findIndex((p) => p.t > a) - 1));
-    const needs = (w) => `${z.name} needs ${w === "cool" ? "cooling" : w === "heat" ? "heating" : "drying"}`;
+    const needs = (w) => `${z.name} needs ${VERBING[w] || w}`;
     const items = []; // {x0, x1, w, g, attrs, solid}
     // Drying has no target of its own (it holds the room's temperature, which moves every cycle): no label, one block.
     const goal = (p) => (big && p.w !== "dry" ? p.g ?? null : null);
@@ -725,7 +726,7 @@ function optGraph(o) {
       const [w, served, g] = k.split("|");
       const x0 = X(s0), x1 = X(s0) + Math.max(2, X(e0) - X(s0));
       items.push({ x0, x1, w, g: g === "" ? null : +g, solid: served === "1",
-        attrs: `fill="${COL[w] || COL.cool}" opacity="${served === "1" ? 1 : 0.35}" data-tip="${esc(needs(w) + (g ? `: ${deg(+g)}` : ""))}"` });
+        attrs: `fill="${COL[w] || COL.cool}" opacity="${served === "1" ? 1 : 0.35}" data-tip="${esc(needs(w) + (g ? `: ${deg(+g)}` : "") + (served === "1" ? "" : ` (AC not ${VERBING[w] || w})`))}"` });
     });
     let pt = now, prevBand = (zh[zh.length - 1]?.h || zh[zh.length - 1]?.b || []).join(), diamonds = "";
     const ahead = [];
@@ -747,15 +748,21 @@ function optGraph(o) {
       items.push({ x0, x1, w, g, solid: false, pred: true,
         attrs: `fill="${COL[w] || COL.cool}" opacity=".4" data-tip="${esc(`Prediction: ${needs(w)}${g != null ? `: ${deg(g)}` : ""}`)}"` });
     }
-    // Touching runs of the same mode and target read as one block with one label, centred on the whole of it.
+    // Touching runs of the same mode and target read as one block with one label. The label sits on the widest
+    // stretch of one shade (served, waiting or predicted), so a faded start or end doesn't pull it off centre.
     // A different target starts a new block: a 2 px gap between them, with square corners at the gap (same mode).
     const touch = (p, q) => Math.abs(q.x0 - p.x1) < 0.5 && p.w === q.w;
     let texts = "", group = [];
     const flush = () => {
       if (!group.length) return;
-      const x0 = group[0].x0, x1 = group[group.length - 1].x1, mid = (x0 + x1) / 2;
-      const at = group.find((q) => q.x0 <= mid && mid <= q.x1) || group[0];
-      texts += inside(x0, x1, group[0].g, at.solid, !!at.pred);
+      const pieces = [];
+      for (const q of group) {
+        const last = pieces[pieces.length - 1];
+        if (last && last.solid === q.solid && last.pred === !!q.pred) last.x1 = q.x1;
+        else pieces.push({ x0: q.x0, x1: q.x1, solid: q.solid, pred: !!q.pred });
+      }
+      const at = pieces.reduce((m, q) => (q.x1 - q.x0 > m.x1 - m.x0 ? q : m));
+      texts += inside(at.x0, at.x1, group[0].g, at.solid, at.pred);
       group = [];
     };
     items.sort((p, q) => p.x0 - q.x0).forEach((q, i) => {
@@ -1432,7 +1439,9 @@ class StatusDialog extends HTMLElement {
     dlg.addEventListener("pointermove", (e) => {
       if (e.pointerType === "mouse") showTip(e, dlg, false, this);
     });
-    dlg.addEventListener("pointerleave", () => hideTip(dlg));
+    dlg.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse") hideTip(dlg); // a lifted finger also "leaves": keep the tapped tooltip
+    });
     dlg.addEventListener("pointerup", (e) => {
       if (e.pointerType !== "mouse") showTip(e, dlg, true, this);
     });

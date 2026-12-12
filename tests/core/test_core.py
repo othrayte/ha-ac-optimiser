@@ -196,11 +196,11 @@ def test_dwell_keeps_current_family_when_rooms_disagree():
 
 
 def test_reversal_lockout():
-    state = DecisionState(family="off", family_since=at(11, 55), last_active_family="cool", last_active_until=at(11, 55))
+    state = DecisionState(family="off", family_since=at(11, 57), last_active_family="cool", last_active_until=at(11, 57))
     d, _ = run(snap(at(12), [zone("lr", 18.5), zone("bed", 21)]), state=state)
     assert d.mode == Mode.OFF
     assert any("before switching" in r for r in d.reasons)
-    d, _ = run(snap(at(12, 20), [zone("lr", 18.5), zone("bed", 21)]), state=state)
+    d, _ = run(snap(at(12, 2), [zone("lr", 18.5), zone("bed", 21)]), state=state)
     assert d.mode == Mode.HEAT
 
 
