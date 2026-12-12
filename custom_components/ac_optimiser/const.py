@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "ac_optimiser"
-VERSION = "0.5.0b2"
+VERSION = "0.5.0b3"
 
 UPDATE_INTERVAL = timedelta(minutes=5)
 FORECAST_REFRESH = timedelta(minutes=30)
