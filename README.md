@@ -140,7 +140,7 @@ hours_ahead: 6                         # hours after now (1 to 6)
 - **Header:** the system's mode now, a pill for each room it is for (faded for a room that is waiting), the energy source, and a chip for Active control: *Active*, *Observing* (Active control off) or *Paused* (after a manual change).
 - **AC row:** one block per mode, in HA's climate colours. Free energy is green with a lightning icon, pre-conditioning for a schedule change is purple with a clock, and holding off (the room is expected to return to its band without AC) is grey. Hatching marks times Active control was off. Blocks after "now" are the prediction, drawn faded.
 - **A row per room:** when the room needed heating, cooling or drying. Faded where it wasn't served (waiting for the other mode, the reversal lockout, or Active control off). Diamonds mark schedule changes ahead.
-- **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. Blue while solar is exported or the battery charges. The other states are grey.
+- **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. Blue while solar is exported or the battery charges. Grey while importing from the grid or the battery supplies the house. No block while balanced (nothing flowing to or from the grid or the battery) or when there is no data.
 
 Hover over anything, or tap it on a touch screen, for a short description.
 

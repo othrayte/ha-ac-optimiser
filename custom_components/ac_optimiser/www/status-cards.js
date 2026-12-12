@@ -706,7 +706,9 @@ function optGraph(o) {
     const zh = z.history.slice(Math.max(0, z.history.findIndex((p) => p.t > a) - 1));
     const needs = (w) => `${z.name} needs ${w === "cool" ? "cooling" : w === "heat" ? "heating" : "drying"}`;
     const items = []; // {x0, x1, w, g, attrs, solid}
-    runs(zh, (p) => (p.w ? `${p.w}|${shown(p, controlAt.get(p.t) || "off") === p.w ? 1 : 0}|${big ? p.g ?? "" : ""}` : ""), now).forEach(([s0, e0, k]) => {
+    // Drying has no target of its own (it holds the room's temperature, which moves every cycle): no label, one block.
+    const goal = (p) => (big && p.w !== "dry" ? p.g ?? null : null);
+    runs(zh, (p) => (p.w ? `${p.w}|${shown(p, controlAt.get(p.t) || "off") === p.w ? 1 : 0}|${goal(p) ?? ""}` : ""), now).forEach(([s0, e0, k]) => {
       if (!k || e0 <= a) return;
       const [w, served, g] = k.split("|");
       const x0 = X(s0), x1 = X(s0) + Math.max(2, X(e0) - X(s0));
@@ -719,7 +721,7 @@ function optGraph(o) {
     for (const p of z.prediction || []) {
       if (pt >= b) break;
       const last = ahead[ahead.length - 1];
-      const g = big ? p.g ?? null : null;
+      const g = goal(p);
       if (p.w && last && last[2] === p.w && last[3] === g && last[1] === pt) last[1] = p.t;
       else if (p.w) ahead.push([pt, p.t, p.w, g]);
       const band = p.h || p.b;
@@ -763,8 +765,9 @@ function optGraph(o) {
   }
 
   // Energy row: free energy (the only energy input that changes a decision) in green, surplus being exported or
-  // stored in blue, the other states as blocks in the track colour; gaps between blocks, snapped to the 5-minute
-  // cycle. Blocks too narrow to see are folded into the one before when they share its colour. The dialog adds icons.
+  // stored in blue, grid import and the battery supplying the house as blocks in the track colour; balanced (nothing
+  // flowing in or out) and unknown have no block. Gaps between blocks, snapped to the 5-minute cycle. Blocks too
+  // narrow to see are folded into the one before when they share its colour. The dialog adds icons.
   y += 2;
   const SPACE = 1.5;
   label("Energy", y, EH);
@@ -775,18 +778,24 @@ function optGraph(o) {
     slots.push({ t, v: cur && t - cur.t < GAP ? cat(cur) : "unknown" });
   }
   const isFree = (v) => v === "curtailed" || v === "negative";
-  const fill = (v) => (isFree(v) ? COL.free : ENERGY_BLUE.has(v) ? COL.surplus : COL.faint);
+  const fill = (v) => (v === "unknown" || v === "balanced" ? null : isFree(v) ? COL.free : ENERGY_BLUE.has(v) ? COL.surplus : COL.faint);
+  // A blank of up to two cycles between two runs of one state is bridged: a state near a threshold (a battery
+  // supplying about as much as the house uses) would otherwise flicker in and out.
+  const rs = runs(slots, (p) => p.v, now);
+  for (let i = 1; i < rs.length - 1; i++) {
+    if (!fill(rs[i][2]) && rs[i][1] - rs[i][0] <= 600 && fill(rs[i - 1][2]) && rs[i - 1][2] === rs[i + 1][2]) rs[i][2] = rs[i - 1][2];
+  }
   const merged = [];
-  for (const r of runs(slots, (p) => p.v, now)) {
+  for (const r of rs) {
     const prev = merged[merged.length - 1];
-    if (prev && !isFree(r[2]) && fill(r[2]) === fill(prev[2]) && (X(r[1]) - X(r[0]) < 3 || r[2] === prev[2])) prev[1] = r[1];
+    if (prev && fill(r[2]) && (r[2] === prev[2] || (!isFree(r[2]) && fill(r[2]) === fill(prev[2]) && X(r[1]) - X(r[0]) < 3))) prev[1] = r[1];
     else merged.push([...r]);
   }
   // Touching blocks of one colour share an outline: square corners at the gap between them, as in the room rows.
   const byFill = new Map();
   let icons = "";
   for (const [s0, e0, v] of merged) {
-    if (v === "unknown") continue;
+    if (!fill(v)) continue;
     const w = X(e0) - X(s0) - SPACE;
     if (w <= 0) continue;
     const free = isFree(v);
@@ -1256,7 +1265,7 @@ class RoomCard extends StatusCard {
     const g = roomGraph({ d, zone, now, a, b, W, TOP: 26, H: 236, uid: `rd${this._uid}`, f: unit === "°F", labels: true });
     const Hh = g.Hh + 4, mark = nowMark(g.X(now), Hh, W);
     const svg = `<svg class="graph" viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}">${g.s}${timeAxis({ a, b, X: g.X, y: Hh - 3, W, fmt: clock(hass), mark })}${mark.svg}</svg>`;
-    return { crumb: "AC Optimiser", title: cfg.name || zone.name, info: roomInfo(g, unit, nudgeState(hass, cfg.entity) ? "" : null), plot: svg, controls: targetControls(hass, cfg.entity), a, pxPerS, device: this._config.entity };
+    return { crumb: "AC Optimiser", title: cfg.name || zone.name, info: roomInfo(g, unit, nudgeState(hass, cfg.entity) ? "" : null), plot: svg, controls: targetControls(hass, cfg.entity), a, b, pxPerS, device: this._config.entity };
   }
 }
 
@@ -1317,7 +1326,7 @@ class OptimiserCard extends StatusCard {
     const Hh = g.y + 18, mark = nowMark(g.X(now), Hh, W);
     const svg = `<svg class="graph" viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}">${g.s}${timeAxis({ a, b, X: g.X, y: Hh - 3, W, fmt: clock(hass), mark })}${mark.svg}</svg>`;
     const labels = `<svg class="graph" width="${OptimiserCard.labelW}" height="${Hh}">${g.rows.map((r) => `<text x="0" y="${r.y + r.h / 2 + 4}" class="row">${esc(r.text)}</text>`).join("")}</svg>`;
-    return { crumb: "", title: cfg.name || "AC Optimiser", chip: "", info: optInfo(d, g.byTime), labels, plot: svg, controls: systemControls(hass, d.control), a, pxPerS, device: cfg.entity };
+    return { crumb: "", title: cfg.name || "AC Optimiser", chip: "", info: optInfo(d, g.byTime), labels, plot: svg, controls: systemControls(hass, d.control), a, b, pxPerS, device: cfg.entity };
   }
 }
 
@@ -1361,7 +1370,13 @@ const DIALOG_CSS = `
   .body .info, .body .now-row { padding-left: 0; padding-right: 0; }
   .plot { display: flex; margin-top: 10px; }
   .labels { flex: none; }
-  .scroller { flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+  /* Right to left, so the scroll position counts from "now": older times loading on the left don't move the view.
+     The scrollbar sits in the dialog's bottom margin, below the clock times: an overlay scrollbar in the padding, a
+     classic one under what is left of it (refresh sets the padding). */
+  .scroller { flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; direction: rtl;
+    scrollbar-color: var(--scrollbar-thumb-color, rgba(128, 128, 128, .5)) transparent; padding-bottom: 14px; margin-bottom: -14px; cursor: grab; }
+  .scroller.drag { cursor: grabbing; user-select: none; }
+  .scroller > * { direction: ltr; }
   .scroller svg { display: block; }
   .controls-slot .controls { padding: 12px 0 4px; }
 `;
@@ -1406,10 +1421,39 @@ class StatusDialog extends HTMLElement {
     dlg.addEventListener("pointerup", (e) => {
       if (e.pointerType !== "mouse") showTip(e, dlg, true, this);
     });
-    root.querySelector(".scroller").addEventListener("scroll", () => {
+    const sc = root.querySelector(".scroller");
+    sc.addEventListener("scroll", () => {
       hideTip(dlg);
       this._nearStart();
     }, { passive: true });
+    // Drag to scroll with a mouse; touch screens scroll natively. A drag doesn't count as a click.
+    let drag = null, dragged = 0;
+    sc.addEventListener("click", (e) => {
+      if (Date.now() - dragged < 300) e.stopPropagation();
+    }, { capture: true });
+    sc.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button === 0) drag = { x: e.clientX, left: sc.scrollLeft, id: e.pointerId, moved: false };
+    });
+    sc.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      if (!drag.moved && Math.abs(dx) < 4) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        sc.setPointerCapture(drag.id);
+        sc.classList.add("drag");
+      }
+      sc.scrollLeft = drag.left - dx;
+      e.stopPropagation(); // no tooltips while dragging
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (drag.moved) dragged = Date.now();
+      sc.classList.remove("drag");
+      drag = null;
+    };
+    sc.addEventListener("pointerup", end);
+    sc.addEventListener("pointercancel", end);
     dlg.showModal();
     dlg.focus({ focusVisible: false }); // as more-info: nothing shows a focus ring on open
     this.refresh(true);
@@ -1422,8 +1466,9 @@ class StatusDialog extends HTMLElement {
     dlg.classList.toggle("wide", this.wide);
     dlg.style.cssText = fadeVars(!!this.card._hass?.themes?.darkMode);
     const sc = root.querySelector(".scroller");
-    const prev = this._view, atEnd = !prev || sc.scrollLeft + sc.clientWidth >= sc.scrollWidth - 4;
-    const leftT = prev ? prev.a + sc.scrollLeft / prev.pxPerS : null;
+    // scrollLeft is 0 at the right end ("now" and the prediction) and negative going back
+    const prev = this._view, atEnd = !prev || sc.scrollLeft >= -4;
+    const rightT = prev ? prev.b + sc.scrollLeft / prev.pxPerS : null;
     root.querySelector(".labels").style.width = `${this.card.constructor.labelW || 0}px`;
     const view = this.card._dialogView(sc.clientWidth || NORMAL_W);
     if (!view) return;
@@ -1440,14 +1485,17 @@ class StatusDialog extends HTMLElement {
     w.setAttribute("aria-label", this.wide ? "Exit wide view" : "Wide view");
     w.title = w.getAttribute("aria-label");
     root.querySelector('[data-act="settings"]').hidden = !this._deviceId();
-    sc.scrollLeft = reset || atEnd || leftT == null ? sc.scrollWidth : (leftT - view.a) * view.pxPerS;
+    sc.style.paddingBottom = `${Math.max(2, 14 - (sc.offsetHeight - sc.clientHeight))}px`; // less a classic scrollbar's height
+    // Only move the view when its right end changed (time moved on): setting scrollLeft stops a scroll in progress.
+    const want = reset || atEnd || rightT == null ? 0 : (rightT - view.b) * view.pxPerS;
+    if (Math.abs(sc.scrollLeft - want) > 0.5) sc.scrollLeft = want;
     this._nearStart();
   }
 
   // Within a screen of the oldest time loaded: load the day before.
   _nearStart() {
     const sc = this.shadowRoot.querySelector(".scroller");
-    if (sc.clientWidth && sc.scrollLeft < sc.clientWidth) this.card._loadOlder();
+    if (sc.clientWidth && sc.scrollWidth - sc.clientWidth + sc.scrollLeft < sc.clientWidth) this.card._loadOlder();
   }
 
   _deviceId() {
