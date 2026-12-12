@@ -77,6 +77,7 @@ The first published release also has a last section, **Added before <version>**,
 - Capture from a test HA with made-up names and data. Never use the user's own HA, names, schedules or entity ids.
 - Crop to the feature. Nothing of the page behind may show: no sidebar, user name, URL or other cards.
 - Store the images in `docs/images/`. Link them from the release notes by the tag: `https://raw.githubusercontent.com/othrayte/ha-ac-optimiser/<version>/docs/images/<file>`.
+- Take them at 2x pixel density, and embed them with `<img src="..." alt="..." width="...">` at half the image's pixel width, in the README and the release notes. A plain `![]()` shows them at twice their size on GitHub.
 
 For a fixes-only release, start with one sentence: "Fixes for 0.4." Then use the sections as above.
 

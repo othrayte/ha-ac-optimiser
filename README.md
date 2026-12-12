@@ -88,7 +88,7 @@ The attributes break the estimate down for today, the last 7 and 30 days, and in
 
 ## Comfort schedule card
 
-![Two comfort schedule cards](docs/images/schedule-card.png)
+<img src="docs/images/schedule-card.png" alt="Two comfort schedule cards" width="524">
 
 A dashboard card for a zone's comfort schedule. It shows the band now, the next change, and a small graph of the last couple of hours and the next few. Tap it to open the schedule editor. The card comes with the integration, so there is no resource to add. To add it, open **Add to dashboard**. On **By card** it is **Comfort schedule** under **Community cards**. On **By entity** it is suggested when you pick a schedule.
 
@@ -103,7 +103,7 @@ show_graph: true                       # false: just the values
 show_fade: false                       # the soft fade outside the band, on the card and in the editor
 ```
 
-![The schedule editor in the Weekends view, with an uncovered block selected](docs/images/schedule-editor.png)
+<img src="docs/images/schedule-editor.png" alt="The schedule editor in the Weekends view, with an uncovered block selected" width="792">
 
 **The editor** shows the week as one row (Daily), weekdays and weekend (Weekends), or each day (7 day).
 
@@ -125,7 +125,7 @@ Times are the schedule's own, which means the HA server's time zone, shown in yo
 
 ## Optimiser card
 
-![The optimiser card: a day of cooling, with free solar at midday and the prediction after now](docs/images/optimiser-card.png)
+<img src="docs/images/optimiser-card.png" alt="The optimiser card: a day of cooling, with free solar at midday and the prediction after now" width="500">
 
 A dashboard card for the whole system: what the AC did over the last 24 hours, which rooms needed it, when energy was free, and what the optimiser expects to do over the next 6 hours. It is **AC Optimiser** under **Community cards** on **By card**, and is suggested on **By entity** when you pick the *Decision* sensor.
 
@@ -146,7 +146,7 @@ Hover over anything, or tap it in the larger view, for a short description.
 
 ## Room card
 
-![Two room cards, one idle and one cooling, with the band, the temperature and the prediction](docs/images/room-card.png)
+<img src="docs/images/room-card.png" alt="Two room cards, one idle and one cooling, with the band, the temperature and the prediction" width="500">
 
 A dashboard card for one room: its temperature, its band, what the optimiser did there and why, and what it expects next. The temperature is the room sensor's current value (the head's own reading if the room has no sensor); the graph moves on every 5-minute cycle. It is **AC Optimiser room** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
 
@@ -178,7 +178,7 @@ The prediction needs every room's thermal model to be confident (about 3 days of
 
 ## Larger view
 
-![The larger view of a room card: the band, the temperature, the values in force and clock times](docs/images/room-dialog.png)
+<img src="docs/images/room-dialog.png" alt="The larger view of a room card: the band, the temperature, the values in force and clock times" width="580">
 
 Tap or click the optimiser card or a room card to open a larger view, like HA's own entity dialogs.
 
@@ -189,11 +189,11 @@ Tap or click the optimiser card or a room card to open a larger view, like HA's 
 - **Scrolling back:** drag or scroll the graph to see older times, up to 31 days back. Older times load a day at a time: first from HA's recorder (10 days unless `purge_keep_days` is set), then from the sample log. Times from the sample log show what the heads did, without the reasons. Times recorded before this version have none of the room card's tinted marks (free energy, pre-conditioning, nudges, arriving soon, manual changes), and show a lockout as waiting.
 - The gear button opens the AC Optimiser device page.
 
-![The larger view of the optimiser card, with the Active control switch and a row per room](docs/images/optimiser-dialog.png)
+<img src="docs/images/optimiser-dialog.png" alt="The larger view of the optimiser card, with the Active control switch and a row per room" width="580">
 
 ## Targets card
 
-![Two targets cards: one room on its schedule, one nudged a degree warmer](docs/images/targets-card.png)
+<img src="docs/images/targets-card.png" alt="Two targets cards: one room on its schedule, one nudged a degree warmer" width="500">
 
 A small card for one room's comfort band, with cooler (−) and warmer (+) buttons. Each press nudges the band by 1 °C for the nudge duration (3 h by default), as the room's *cooler* and *warmer* buttons do, and nudges add up. While the room is nudged, the icon and the band are in the heating or cooling colour, and triangles after the band show by how much: one to three for 1 to 3 °C (up for warmer, down for cooler), or one three-tier triangle for 4 °C or more. Tap the band to go back to the schedule. The time left until the band is back on the schedule shows at the top right, as H:mm. It is **AC Optimiser targets** under **Community cards** on **By card**, and is suggested on **By entity** when you pick a room's *Comfort target* sensor.
 
