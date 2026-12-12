@@ -274,11 +274,11 @@ class ControlStatusSensor(AcOptimiserEntity, SensorEntity):
 
     _attr_translation_key = "control_status"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["off", "active", "paused"]
     _attr_icon = "mdi:robot-outline"
 
     def __init__(self, coord: AcOptimiserCoordinator) -> None:
         super().__init__(coord, "control_status")
+        self._attr_options = ["off", "active", "paused"]
 
     @property
     def native_value(self) -> str:
@@ -298,11 +298,11 @@ class ControlStatusSensor(AcOptimiserEntity, SensorEntity):
 class ModeSensor(AcOptimiserEntity, SensorEntity):
     _attr_translation_key = "mode"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["off", "heat", "cool", "dry"]
     _attr_icon = "mdi:hvac"
 
     def __init__(self, coord: AcOptimiserCoordinator) -> None:
         super().__init__(coord, "mode")
+        self._attr_options = ["off", "heat", "cool", "dry"]
 
     @property
     def native_value(self) -> str:

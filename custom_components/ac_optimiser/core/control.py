@@ -132,9 +132,12 @@ class Controller:
             assert head is not None
             send_mode = want.mode if head.mode != want.mode else None
             send_sp = None
-            if want.mode in SETPOINT_MODES and want.setpoint is not None:
-                if head.setpoint is None or send_mode is not None or abs(head.setpoint - want.setpoint) >= head.step / 2:
-                    send_sp = want.setpoint
+            if (
+                want.mode in SETPOINT_MODES
+                and want.setpoint is not None
+                and (head.setpoint is None or send_mode is not None or abs(head.setpoint - want.setpoint) >= head.step / 2)
+            ):
+                send_sp = want.setpoint
             exp = self.expected.get(zone_id)
             want_sp = want.setpoint if want.mode in SETPOINT_MODES else None
             if (

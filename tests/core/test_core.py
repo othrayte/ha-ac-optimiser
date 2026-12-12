@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -267,7 +267,7 @@ def test_preheat_ahead_of_schedule_change():
     def fut(t):
         return {"bed": [(at(6), comfort_band("bed", wake, at(6), cs, occupied=True, arriving=False, nudges=[])[0])] if t < at(6) else []}
 
-    rate = lambda z, d, temp: 2.0  # noqa: E731
+    rate = lambda z, d, temp: 2.0
     d, _ = run(snap(at(3, 30), [zone("bed", 19.0)]), schedule=wake, future_bands=fut(at(3, 30)), ac_rate=rate)
     assert d.mode == Mode.OFF  # 2.5 h away: beyond the 2 h horizon
     d, _ = run(snap(at(4, 30), [zone("bed", 19.0)]), schedule=wake, future_bands=fut(at(4, 30)), ac_rate=rate)
@@ -397,8 +397,8 @@ def test_setpoint_learner_ignores_idle_head():
 
 # -- savings, twin, prediction check ---------------------------------------------------------
 
-from custom_components.ac_optimiser.core.engine import PredictionCheck  # noqa: E402
-from custom_components.ac_optimiser.core.savings import SavingsTracker  # noqa: E402
+from custom_components.ac_optimiser.core.engine import PredictionCheck
+from custom_components.ac_optimiser.core.savings import SavingsTracker
 
 
 def test_savings_tracker_integrates_and_skips_gaps():
@@ -470,7 +470,7 @@ def test_report_evidence_is_kept_and_persisted() -> None:
     from custom_components.ac_optimiser.core.thermal import Observation
 
     m = ZoneModels()
-    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
     for i in range(200):
         when = t0 + timedelta(minutes=5 * i)
         m.note_head(when, "heat", 24.0, 21.0)  # every 30 min at most

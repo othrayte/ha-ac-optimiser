@@ -6,8 +6,10 @@ AC Optimiser is a Home Assistant custom integration, installed through the HA Ma
 
 ```bash
 .venv/bin/python -m pytest tests -q
-.venv/bin/ruff check custom_components tests
+.venv/bin/ruff check .
 ```
+
+Once per clone, install the hook: `.venv/bin/pip install pre-commit`, then `.venv/bin/pre-commit install`. The hook runs ruff on the staged Python files and a syntax check on the staged card JS. Fix what it finds in the same commit. After upgrading ruff, run `.venv/bin/pre-commit run --all-files`.
 
 ## Writing
 
@@ -54,16 +56,17 @@ Name the features and what they do; the README has the detail. Leave out:
 
 Sections, in this order. Leave out any that are empty.
 
-1. **Breaking changes.** Anything that needs the user to act, or that changes behaviour they rely on. Examples:
+1. **Breaking changes.** Anything that needs the user to act, stops something working, or changes what something means. Examples:
    - renamed or removed entities, options, actions or card keys;
    - a config entry migration;
    - a different default that changes what the integration does (a card default that only changes how something looks is an other change);
-   - anything that makes Active control send different commands to the AC, other than a bug fix.
+   - Active control no longer doing something it did, or a setting or state now meaning something else.
 
    Start each item with the change in bold. Then say what happens on upgrade (migrated automatically, or what to edit by hand).
-2. **New.** One short paragraph per feature, saying what it does for the user, with a link to its README section. Bullets for details only if there are several.
-3. **Fixes.** One line each: the symptom the user saw, then what happens now. A fix that makes the integration do what the README says belongs here, even when it changes what is sent to the AC. Say so in the item.
-4. **Other changes.** Smaller behaviour or wording changes users might notice.
+2. **Behaviour changes.** Significant changes to what Active control sends to the AC, or when, that need no action and keep the meaning of everything. For example, a shorter delay or a different threshold. One line each, with the old and new value.
+3. **New.** One short paragraph per feature, saying what it does for the user, with a link to its README section. Bullets for details only if there are several.
+4. **Fixes.** One line each: the symptom the user saw, then what happens now. A fix that makes the integration do what the README says belongs here, even when it changes what is sent to the AC. Say so in the item.
+5. **Other changes.** Smaller behaviour or wording changes users might notice.
 
 End with `**Full changelog**: https://github.com/othrayte/ha-ac-optimiser/compare/<previous>...<new>`. With no previous tag, link `https://github.com/othrayte/ha-ac-optimiser/commits/<new>` instead.
 

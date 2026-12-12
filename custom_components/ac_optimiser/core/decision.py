@@ -349,9 +349,8 @@ def _zone_call(
         return "heat", th.heat_start - t + 0.1, th.heat_aim, f"{t:.1f}° is below {th.heat_start:.1f}°"
     if t > th.cool_start:
         return "cool", t - th.cool_start + 0.1, th.cool_aim, f"{t:.1f}° is above {th.cool_start:.1f}°"
-    if humidity is not None and not economy and t >= th.heat_aim:
-        if humidity >= s.dry_on or (prev == "dry" and humidity > s.dry_off):
-            return "dry", 0.05, max(th.heat_aim, min(th.cool_aim, t)), f"humidity {humidity:.0f}% (dry on ≥{s.dry_on:.0f}%, off ≤{s.dry_off:.0f}%)"
+    if humidity is not None and not economy and t >= th.heat_aim and (humidity >= s.dry_on or (prev == "dry" and humidity > s.dry_off)):
+        return "dry", 0.05, max(th.heat_aim, min(th.cool_aim, t)), f"humidity {humidity:.0f}% (dry on ≥{s.dry_on:.0f}%, off ≤{s.dry_off:.0f}%)"
     return None, 0.0, None, None
 
 

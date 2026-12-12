@@ -96,5 +96,5 @@ async def async_setup(hass: HomeAssistant) -> None:
             sidebar_icon=None,
             require_admin=False,
         )
-    except Exception:  # noqa: BLE001 - the report must never break the optimiser
+    except Exception:  # the report must never break the optimiser
         _LOGGER.warning("Could not register the model report page", exc_info=True)

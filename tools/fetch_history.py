@@ -15,7 +15,7 @@ import os
 import sys
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 def _req(url: str, token: str, body: dict | None = None) -> object:
@@ -27,13 +27,15 @@ def _req(url: str, token: str, body: dict | None = None) -> object:
 
 def main() -> None:
     cfg_path, out_dir = sys.argv[1], sys.argv[2]
-    cfg = json.load(open(cfg_path))
+    with open(cfg_path) as f:
+        cfg = json.load(f)
     base = os.environ.get("HA_URL", "http://homeassistant.local:8123").rstrip("/")
-    token = open(os.path.expanduser(os.environ["HA_TOKEN_FILE"])).read().strip()
+    with open(os.path.expanduser(os.environ["HA_TOKEN_FILE"])) as f:
+        token = f.read().strip()
     days = float(os.environ.get("DAYS", "12"))
     os.makedirs(out_dir, exist_ok=True)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     start = (now - timedelta(days=days)).isoformat()
     end = urllib.parse.quote(now.isoformat())
     attr_entities = set(cfg.get("attribute_entities", []))

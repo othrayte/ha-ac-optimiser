@@ -6,6 +6,7 @@ observe (learn) -> comfort bands -> energy context -> decide -> sample row
 from __future__ import annotations
 
 import copy
+import itertools
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -731,7 +732,7 @@ def _interp_weather(forecast: list[WeatherPoint], when: datetime, fallback: floa
         return fallback, None
     if when <= forecast[0].time:
         return forecast[0].temperature, forecast[0].cloud_coverage
-    for a, b in zip(forecast, forecast[1:]):
+    for a, b in itertools.pairwise(forecast):
         if a.time <= when <= b.time:
             span = (b.time - a.time).total_seconds() or 1
             f = (when - a.time).total_seconds() / span

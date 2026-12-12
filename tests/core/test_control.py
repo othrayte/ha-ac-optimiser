@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from custom_components.ac_optimiser.core.control import Controller, ControlSettings, HeadNow, Want
 
-T0 = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
 S = ControlSettings()
 MODES = ("cool", "heat", "dry", "fan_only", "heat_cool", "off")
 

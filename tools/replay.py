@@ -29,8 +29,8 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "custom_components", "ac_optimiser"))
 
-from core.engine import Engine, EngineSettings  # noqa: E402
-from core.types import EnergyReading, HeadState, Snapshot, WeatherPoint, ZoneReading  # noqa: E402
+from core.engine import Engine, EngineSettings
+from core.types import EnergyReading, HeadState, Snapshot, WeatherPoint, ZoneReading
 
 BAD = ("unavailable", "unknown", "", None)
 
@@ -42,7 +42,9 @@ class History:
             path = os.path.join(data_dir, name)
             if not os.path.exists(path):
                 continue
-            for ser in json.load(open(path)):
+            with open(path) as f:
+                series = json.load(f)
+            for ser in series:
                 if not ser:
                     continue
                 eid = ser[0]["entity_id"]
@@ -167,12 +169,17 @@ def reversals(seq: list[str]) -> int:
 
 
 def main() -> None:
-    cfg = json.load(open(sys.argv[1]))
+    with open(sys.argv[1]) as f:
+        cfg = json.load(f)
     data_dir = sys.argv[2]
     out_path = sys.argv[3] if len(sys.argv) > 3 else os.path.join(data_dir, "replay.csv")
     tz = ZoneInfo(cfg.get("timezone", "UTC"))
     h = History(data_dir)
-    schedules_raw = json.load(open(os.path.join(data_dir, "schedules.json"))) if os.path.exists(os.path.join(data_dir, "schedules.json")) else {}
+    schedules_path = os.path.join(data_dir, "schedules.json")
+    schedules_raw = {}
+    if os.path.exists(schedules_path):
+        with open(schedules_path) as f:
+            schedules_raw = json.load(f)
     schedules = {z["zone_id"]: schedules_raw.get(z.get("schedule")) for z in cfg["zones"]}
 
     eng = Engine([z["zone_id"] for z in cfg["zones"]], EngineSettings(latitude=cfg["latitude"], longitude=cfg["longitude"]))

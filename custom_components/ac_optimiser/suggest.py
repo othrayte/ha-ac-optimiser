@@ -42,7 +42,7 @@ AC_NAME = re.compile(r"\b(air ?con\w*|a/?c|hvac|heat ?pumps?|split ?system|clima
 async def async_energy_preferences(hass: HomeAssistant) -> dict[str, Any] | None:
     """The Energy dashboard preferences, or None if it isn't configured."""
     try:
-        from homeassistant.components.energy.data import async_get_manager  # noqa: PLC0415
+        from homeassistant.components.energy.data import async_get_manager
     except ImportError:
         return None
     try:

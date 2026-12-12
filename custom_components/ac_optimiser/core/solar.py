@@ -8,12 +8,12 @@ and that happens on exactly the hot sunny afternoons where solar gain matters.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 def sun_elevation(when: datetime, latitude: float, longitude: float) -> float:
     """Approximate solar elevation in degrees (NOAA low-precision formulas)."""
-    utc = when.astimezone(timezone.utc)
+    utc = when.astimezone(UTC)
     day_of_year = utc.timetuple().tm_yday
     hour = utc.hour + utc.minute / 60 + utc.second / 3600
     gamma = 2 * math.pi / 365 * (day_of_year - 1 + (hour - 12) / 24)
