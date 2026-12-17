@@ -63,7 +63,7 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
 - Nothing for a head whose room temperature is unavailable, or that is itself unavailable. The head is left as it is.
 - After sending, it waits up to 10 minutes for the head to report the change before sending again (cloud-controlled heads report back slowly).
 
-**Manual changes.** If a head's mode or setpoint changes to something the optimiser didn't ask for (the remote, the app, or another automation), control **pauses for the whole system** for 2 hours (option *Pause after someone changes a head by hand*), then takes over again. The heads share an outdoor unit, so it doesn't keep running the other one. Press **Resume control** to end the pause early. A head snapping a setpoint to its own allowed values for the new mode (Sensibo rounds up) doesn't count as a manual change.
+**Manual changes.** If a head's mode or setpoint changes to something the optimiser didn't ask for (the remote, the app, or another automation), control **pauses for the whole system** for 2 hours (option *Pause after someone changes a head by hand*), then takes over again. The heads share an outdoor unit, so it doesn't keep running the other one. Press **Resume control** to end the pause early. A head snapping a setpoint to its own allowed values for the new mode (Sensibo rounds up) doesn't count as a manual change. A head that keeps its old setpoint after the optimiser asks for a new one (Sensibo can lose it right after a mode change) is asked again once, and that doesn't count as a manual change either.
 
 **Turning it off** stops commands immediately and leaves the heads exactly as they are. The switch keeps its state across restarts and reloads.
 

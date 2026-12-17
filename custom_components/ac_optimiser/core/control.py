@@ -71,6 +71,8 @@ class Expectation:
     since: datetime
     sent_setpoint: float | None = None  # what we asked for
     confirmed: bool = False
+    before: float | None = None  # the head's setpoint when we asked
+    retried: bool = False  # asked again because the first request didn't land
 
 
 @dataclass
@@ -169,10 +171,13 @@ class Controller:
             commands.append(Command(zone_id, send_mode, send_sp))
         return commands
 
-    def sent(self, now: datetime, cmd: Command, want: Want) -> None:
+    def sent(self, now: datetime, cmd: Command, want: Want, before: float | None = None) -> None:
+        """``before``: the head's setpoint when the command was sent."""
         self.sent_at.setdefault(cmd.zone_id, []).append(now)
         want_sp = want.setpoint if want.mode in SETPOINT_MODES else None
-        self.expected[cmd.zone_id] = Expectation(want.mode, want_sp, now, want_sp)
+        last = self.expected.get(cmd.zone_id)
+        again = last is not None and not last.confirmed and last.mode == want.mode and last.sent_setpoint == want_sp
+        self.expected[cmd.zone_id] = Expectation(want.mode, want_sp, now, want_sp, before=before, retried=again)
         self._log(now, "sent", cmd)
 
     def failed(self, now: datetime, cmd: Command, error: str) -> None:
@@ -202,6 +207,18 @@ class Controller:
             if head.mode != exp.mode:
                 return f"{zone_id} changed to {head.mode} by hand (expected {exp.mode})"
             if not exp.confirmed:
+                if (
+                    not exp.retried
+                    and exp.sent_setpoint is not None
+                    and exp.before is not None
+                    and head.setpoint is not None
+                    and abs(head.setpoint - exp.before) < head.step / 2
+                    and abs(head.setpoint - exp.sent_setpoint) >= head.step / 2
+                ):
+                    # Still the setpoint it had before we asked: the request was lost (Sensibo can
+                    # put the old one back after a mode change), so it is asked again once.
+                    self._log(now, f"{zone_id} kept {head.setpoint:g}°: asking again")
+                    continue
                 # First settled report after our command: take the head's setpoint as the reference.
                 if exp.setpoint is not None and head.setpoint is not None:
                     exp.setpoint = head.setpoint
@@ -224,7 +241,10 @@ class Controller:
             "paused_until": self.paused_until.isoformat() if self.paused_until else None,
             "pause_reason": self.pause_reason,
             "expected": {
-                z: {"mode": e.mode, "setpoint": e.setpoint, "since": e.since.isoformat(), "sent": e.sent_setpoint, "confirmed": e.confirmed}
+                z: {
+                    "mode": e.mode, "setpoint": e.setpoint, "since": e.since.isoformat(), "sent": e.sent_setpoint,
+                    "confirmed": e.confirmed, "before": e.before, "retried": e.retried,
+                }
                 for z, e in self.expected.items()
             },
             "log": self.log,
@@ -242,7 +262,8 @@ class Controller:
             c.pause_reason = data.get("pause_reason")
             for z, e in (data.get("expected") or {}).items():
                 c.expected[z] = Expectation(
-                    e["mode"], e.get("setpoint"), datetime.fromisoformat(e["since"]), e.get("sent", e.get("setpoint")), bool(e.get("confirmed", False))
+                    e["mode"], e.get("setpoint"), datetime.fromisoformat(e["since"]), e.get("sent", e.get("setpoint")),
+                    bool(e.get("confirmed", False)), e.get("before"), bool(e.get("retried", False)),
                 )
             c.log = list(data.get("log") or [])[-20:]
         except (KeyError, TypeError, ValueError):

@@ -44,6 +44,15 @@ ZONES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def quick_settle(monkeypatch) -> None:
+    """Fake heads answer at once: don't wait for them (a frozen clock would never end the wait)."""
+    from custom_components.ac_optimiser.coordinator import AcOptimiserCoordinator
+
+    monkeypatch.setattr(AcOptimiserCoordinator, "MODE_GAP", 0)
+    monkeypatch.setattr(AcOptimiserCoordinator, "SETTLE_LIMIT", 0)
+
+
 @pytest.fixture
 def climate_calls(hass: HomeAssistant) -> list[ServiceCall]:
     """Fake climate services: record what the optimiser sends (and prove it sends nothing while off)."""
@@ -189,6 +198,40 @@ def _auto_heads(hass: HomeAssistant) -> None:
 async def _control(hass: HomeAssistant, on: bool) -> None:
     await hass.services.async_call("switch", "turn_on" if on else "turn_off", {"entity_id": "switch.ac_optimiser_active_control"}, blocking=True)
     await hass.async_block_till_done()
+
+
+async def test_a_setpoint_the_head_drops_after_a_mode_change_is_sent_again(hass: HomeAssistant, world, climate_calls, monkeypatch) -> None:
+    """Sensibo keeps its old setpoint when the temperature follows a mode change too soon."""
+    from custom_components.ac_optimiser.coordinator import AcOptimiserCoordinator
+
+    monkeypatch.setattr(AcOptimiserCoordinator, "SETTLE_QUIET", 0.05)
+    monkeypatch.setattr(AcOptimiserCoordinator, "SETTLE_LIMIT", 0.5)
+    monkeypatch.setattr(AcOptimiserCoordinator, "SETTLE_POLL", 0.01)
+    hass.states.async_set("climate.living_room", "heat_cool", {**HEAD_ATTRS, "temperature": 18, "current_temperature": 20.5})
+    hass.states.async_set("climate.bedroom", "heat_cool", {**HEAD_ATTRS, "temperature": 20, "current_temperature": 20})
+    reverted: list[float] = []
+
+    async def set_mode(call: ServiceCall) -> None:
+        climate_calls.append(call)
+        st = hass.states.get(call.data["entity_id"])
+        hass.states.async_set(st.entity_id, call.data["hvac_mode"], dict(st.attributes))
+
+    async def set_temp(call: ServiceCall) -> None:
+        climate_calls.append(call)
+        st = hass.states.get(call.data["entity_id"])
+        hass.states.async_set(st.entity_id, st.state, {**st.attributes, "temperature": call.data["temperature"]})
+        if not reverted:  # the first one is lost a moment later
+            reverted.append(st.attributes["temperature"])
+            hass.loop.call_later(0.01, lambda: hass.states.async_set(st.entity_id, st.state, dict(st.attributes)))
+
+    hass.services.async_register("climate", "set_hvac_mode", set_mode)
+    hass.services.async_register("climate", "set_temperature", set_temp)
+    await _setup(hass)
+    await _control(hass, True)
+    lr = [(c.service, c.data.get("hvac_mode", c.data.get("temperature"))) for c in climate_calls if c.data["entity_id"] == "climate.living_room"]
+    assert lr == [("set_hvac_mode", "heat"), ("set_temperature", 21.0), ("set_temperature", 21.0)], lr
+    assert reverted == [18]
+    assert hass.states.get("climate.living_room").attributes["temperature"] == 21.0
 
 
 async def test_control_on_sends_the_plan_and_off_stops(hass: HomeAssistant, world, climate_calls) -> None:

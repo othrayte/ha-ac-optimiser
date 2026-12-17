@@ -66,6 +66,11 @@ MODELS_KEY = f"{DOMAIN}.models"  # keyed by climate entity, survives re-adding t
 
 class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
     config_entry: ConfigEntry
+    # Waiting for a head to take a command (seconds; see _settled).
+    MODE_GAP = 1.0  # between a mode change and the temperature that follows it
+    SETTLE_QUIET = 3.0
+    SETTLE_LIMIT = 15.0
+    SETTLE_POLL = 0.5
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=UPDATE_INTERVAL)
@@ -471,27 +476,63 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             heads[z.zone_id] = HeadNow(z.head.hvac_mode, z.head.setpoint, z.head.available, modes, z.head.step or 1.0)
         for cmd in self.controller.plan(now, wants, heads, self.control_settings):
             try:
-                async with asyncio.timeout(45):
+                async with asyncio.timeout(60):
                     await self._send(cmd)
             except Exception as err:  # noqa: BLE001 - a failed command must never break the update
                 _LOGGER.warning("Command to %s failed: %s", self._climate(cmd.zone_id), err)
                 self.controller.failed(now, cmd, str(err) or type(err).__name__)
             else:
-                self.controller.sent(now, cmd, wants[cmd.zone_id])
+                self.controller.sent(now, cmd, wants[cmd.zone_id], heads[cmd.zone_id].setpoint)
         self.schedule_save()
 
     async def _send(self, cmd: Command) -> None:
         entity_id = self._climate(cmd.zone_id)
         ctx = Context()
-        # Mode first, then temperature: Sensibo (and others) take them as separate calls.
+        # Mode first (the valid setpoints can depend on the mode), then the temperature. Sensibo keeps
+        # its old setpoint if the temperature follows a mode change at once (tested: 3 of 3 lost with no
+        # gap, kept with 1 s), so wait MODE_GAP between them, and check that the temperature held.
         if cmd.mode is not None:
             await self.hass.services.async_call(
                 "climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": cmd.mode}, blocking=True, context=ctx
             )
-        if cmd.setpoint is not None:
+            if cmd.setpoint is not None and self.MODE_GAP:
+                await asyncio.sleep(self.MODE_GAP)
+        if cmd.setpoint is None:
+            return
+        for _ in range(2):
+            before = self._head_setpoint(entity_id)
             await self.hass.services.async_call(
                 "climate", "set_temperature", {"entity_id": entity_id, "temperature": cmd.setpoint}, blocking=True, context=ctx
             )
+            if before is None or abs(before - cmd.setpoint) < 0.5:
+                return
+            await self._settled(entity_id, None)
+            after = self._head_setpoint(entity_id)
+            if after is None or abs(after - before) >= 0.01:  # it took (perhaps snapped to a value of its own)
+                return
+            _LOGGER.debug("%s kept %s after being asked for %s: asking again", entity_id, after, cmd.setpoint)
+
+    def _head_setpoint(self, entity_id: str) -> float | None:
+        st = self.hass.states.get(entity_id)
+        try:
+            return float(st.attributes["temperature"]) if st else None
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    async def _settled(self, entity_id: str, mode: str | None) -> None:
+        """Wait until the head reports ``mode`` (if given) and nothing new for ``SETTLE_QUIET`` seconds,
+        at most ``SETTLE_LIMIT`` seconds. Counts polls rather than reading the clock."""
+        quiet = 0.0
+        last = self.hass.states.get(entity_id)
+        for _ in range(round(self.SETTLE_LIMIT / self.SETTLE_POLL) if self.SETTLE_LIMIT else 0):
+            await asyncio.sleep(self.SETTLE_POLL)
+            st = self.hass.states.get(entity_id)
+            if st is not None and (last is None or st.last_updated != last.last_updated):
+                last, quiet = st, 0.0
+            else:
+                quiet += self.SETTLE_POLL
+            if (mode is None or (last is not None and last.state == mode)) and quiet >= self.SETTLE_QUIET:
+                return
 
     def _climate(self, zone_id: str) -> str:
         return next(z[CONF_CLIMATE] for z in self.zone_cfgs if z[CONF_ZONE_ID] == zone_id)

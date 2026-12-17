@@ -165,6 +165,22 @@ def test_head_rounding_its_setpoint_is_not_a_manual_change() -> None:
     assert cmd.setpoint == 22
 
 
+def test_a_request_the_head_dropped_is_sent_once_more() -> None:
+    """The head still shows the setpoint it had before (Sensibo put it back after a mode change)."""
+    c = on()
+    want = {"lr": Want("heat", 25, True)}
+    [cmd] = c.plan(T0, want, {"lr": head("off", 18)}, S)
+    c.sent(T0, cmd, want["lr"], 18)
+    t = T0 + timedelta(minutes=12)
+    [again] = c.plan(t, want, {"lr": head("heat", 18)}, S)
+    assert (again.mode, again.setpoint) == (None, 25)
+    assert c.status(t) == "active"
+    c.sent(t, again, want["lr"], 18)
+    t2 = t + timedelta(minutes=12)
+    assert c.plan(t2, want, {"lr": head("heat", 18)}, S) == []  # only once: then it is the head's value
+    assert c.status(t2) == "active"
+
+
 def test_turning_off_is_never_rate_limited() -> None:
     c = on()
     c.sent_at["lr"] = [T0 - timedelta(minutes=i) for i in range(S.max_per_hour)]
