@@ -81,7 +81,7 @@
           "dry_off": "Stop drying at humidity",
           "soak_shift": "Pre-condition this far toward the band edge on free energy",
           "nudge_hours": "Nudge duration",
-          "ac_standby_w": "AC standby power (below this the compressor is off)",
+          "ac_standby_override_w": "AC standby power (below this the compressor is off). Leave empty to measure it while every head is off",
           "manual_pause_hours": "Pause after someone changes a head by hand"
         }
       }

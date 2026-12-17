@@ -5,7 +5,10 @@ Two separate things are learned per zone:
 * ``SetpointLearner`` - when a head has been holding a setpoint for a while and
   the room has settled, how far is the room from the setpoint? (per mode). The
   head regulates on a sensor we can't see, so this is the number that matters
-  for choosing what setpoint to send.
+  for choosing what setpoint to send. It only counts while the head is actually
+  holding its setpoint: a head running flat out that can't reach it (a hot
+  afternoon) says nothing about the offset, and learning from it runs away (a
+  bigger offset sends a lower setpoint, which looks like a bigger offset).
 
 * ``LagModel`` - the controller's temperature reading responds faster than the
   room sensor (it sits in the airflow). We fit an offset plus a first-order lag
@@ -21,6 +24,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 TAUS_MIN = (0, 10, 20, 40, 80, 160)
+BIAS_LIMIT = 4.0
+AT_SETPOINT = 1.0  # the head's own reading within this of its setpoint: it is holding it
+SETPOINT_VERSION = 2  # stored biases from older versions learned from heads that couldn't keep up
 NO_HEAD = -1  # baseline candidate: ignore the head sensor, track the room's own slow average
 
 
@@ -37,12 +43,25 @@ class SetpointLearner:
     _history: list[tuple[datetime, float]] = field(default_factory=list)
     _running: list[tuple[datetime, bool]] = field(default_factory=list)
 
-    def observe(self, when: datetime, mode: str | None, setpoint: float | None, room: float | None, running: bool) -> None:
+    def observe(
+        self,
+        when: datetime,
+        mode: str | None,
+        setpoint: float | None,
+        room: float | None,
+        running: bool,
+        *,
+        head_temp: float | None = None,
+        limits: tuple[float, float] | None = None,
+    ) -> None:
         """``running``: this head appears to be doing work (compressor power above standby).
+        ``head_temp``: the head's own reading; ``limits``: its lowest and highest setpoint.
 
         Only periods where the head is actively regulating are informative. If the room
         is already well past the setpoint the head just idles and the room drifts with the
-        weather, which says nothing about where the head would hold it.
+        weather; if the head can't reach its setpoint (its reading stays well away from it,
+        or it is already at its lowest or highest setpoint) it runs flat out. Neither says
+        where the head would hold the room.
         """
         cutoff = when - timedelta(minutes=35)
         if room is not None:
@@ -70,9 +89,15 @@ class SetpointLearner:
             return
         if sum(r for _, r in self._running) < self.min_running_fraction * len(self._running):
             return
+        if head_temp is not None and abs(head_temp - setpoint) > AT_SETPOINT:
+            return
+        if head_temp is None and limits is not None:  # without its reading, a head at its limit may be flat out
+            lowest, highest = limits
+            if (family == "cool" and setpoint <= lowest + 0.01) or (family == "heat" and setpoint >= highest - 0.01):
+                return
         err = room - setpoint
         self.bias[family] = (1 - self.alpha) * self.bias[family] + self.alpha * err
-        self.bias[family] = max(-6.0, min(6.0, self.bias[family]))
+        self.bias[family] = max(-BIAS_LIMIT, min(BIAS_LIMIT, self.bias[family]))
         self.count[family] += 1
 
     def command_for(self, family: str, room_target: float) -> float:
@@ -80,12 +105,12 @@ class SetpointLearner:
         return room_target - self.bias.get(family, 0.0)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"bias": self.bias, "count": self.count}
+        return {"bias": self.bias, "count": self.count, "version": SETPOINT_VERSION}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> SetpointLearner:
         obj = cls()
-        if data:
+        if data and data.get("version") == SETPOINT_VERSION:
             obj.bias.update({k: float(v) for k, v in data.get("bias", {}).items()})
             obj.count.update({k: int(v) for k, v in data.get("count", {}).items()})
         return obj

@@ -50,6 +50,11 @@ class DecisionSettings:
     hold_off_max_excursion: float = 0.5
     precondition_horizon: timedelta = timedelta(hours=2)
     precondition_margin: timedelta = timedelta(minutes=15)
+    # Keep a head running at its aim (the head's own thermostat holds the room) instead of stopping,
+    # when the room would be back past where heating or cooling starts within this long.
+    keep_window: timedelta = timedelta(minutes=45)
+    keep_trim_gain: float = 0.7  # setpoint correction per °C the room is off its aim while kept running
+    keep_trim_max: float = 1.5
     weights: dict[str, float] = field(default_factory=dict)
 
 
@@ -63,6 +68,13 @@ class DecisionState:
     last_active_until: datetime | None = None
     calls: dict[str, str | None] = field(default_factory=dict)
     last_setpoint: dict[str, float] = field(default_factory=dict)
+    # Pre-conditioning that has started, per zone, kept until the band change it is for:
+    # {"call", "until" (iso), "aim", "edge", "low", "high"} (low/high: the band it prepares for).
+    pre: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # When each zone's last heating or cooling run stopped ({"call", "at"}), and zones whose last idle
+    # gap between runs was short (they cycle on and off; kept running at their aim next time).
+    stopped: dict[str, dict[str, Any]] = field(default_factory=dict)
+    cycling: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +84,9 @@ class DecisionState:
             "last_active_until": self.last_active_until.isoformat() if self.last_active_until else None,
             "calls": self.calls,
             "last_setpoint": self.last_setpoint,
+            "pre": self.pre,
+            "stopped": self.stopped,
+            "cycling": self.cycling,
         }
 
     @classmethod
@@ -89,6 +104,9 @@ class DecisionState:
             last_active_until=_dt(data.get("last_active_until")),
             calls=dict(data.get("calls", {})),
             last_setpoint={k: float(v) for k, v in data.get("last_setpoint", {}).items()},
+            pre={k: dict(v) for k, v in (data.get("pre") or {}).items() if isinstance(v, dict)},
+            stopped={k: dict(v) for k, v in (data.get("stopped") or {}).items() if isinstance(v, dict)},
+            cycling={k: str(v) for k, v in (data.get("cycling") or {}).items()},
         )
 
 
@@ -110,6 +128,7 @@ class ZonePlan:
     start_low: float | None = None
     start_high: float | None = None
     act: str | None = None
+    keep: bool = False  # kept running at its aim so the head's own thermostat holds the room
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -217,56 +236,85 @@ def decide(
     soak_used: set[str] = set()
 
     for zone in snap.zones:
-        band, economy = bands[zone.zone_id]
+        zid = zone.zone_id
+        band, economy = bands[zid]
         temp, source = _zone_temp(zone, temp_override)
-        plan = ZonePlan(zone.zone_id, temp, source, band, economy, band.target, None)
-        plans[zone.zone_id] = plan
+        plan = ZonePlan(zid, temp, source, band, economy, band.target, None)
+        plans[zid] = plan
         if temp is None:
             plan.notes.append("no room temperature available")
+            state.pre.pop(zid, None)
             continue
         th = thresholds(band, s)
         plan.start_low, plan.start_high = th.heat_start, th.cool_start
 
-        # Free energy: tighten toward the useful side of the (home) band if the forecast says it'll pay off.
-        hb = (home_bands or {}).get(zone.zone_id, band)
-        soak = soak_direction(snap.forecast, now, hb, s) if energy.free else None
-        if soak == "cool":
-            th.cool_aim = max(hb.low + 0.5, thresholds(hb, s).cool_aim - s.soak_shift)
-            th.cool_start = min(th.cool_start, th.cool_aim + 0.3)
-        elif soak == "heat":
-            th.heat_aim = min(hb.high - 0.5, thresholds(hb, s).heat_aim + s.soak_shift)
-            th.heat_start = max(th.heat_start, th.heat_aim - 0.3)
+        # Free energy: tighten toward the useful side of the (home) band if it will pay off: the forecast
+        # says so, or the room is already past where heating or cooling would aim with someone home.
+        hb = (home_bands or {}).get(zid, band)
+        soak = None
+        if energy.free:
+            hth = thresholds(hb, s)
+            soak = soak_direction(snap.forecast, now, hb, s)
+            if soak == "cool":
+                th.cool_aim = max(hb.low + 0.5, hth.cool_aim - s.soak_shift)
+            elif soak == "heat":
+                th.heat_aim = min(hb.high - 0.5, hth.heat_aim + s.soak_shift)
+            elif temp > hth.cool_aim + 0.2:
+                soak, th.cool_aim = "cool", min(th.cool_aim, hth.cool_aim)
+            elif temp < hth.heat_aim - 0.2:
+                soak, th.heat_aim = "heat", max(th.heat_aim, hth.heat_aim)
+            if soak == "cool":
+                th.cool_start = min(th.cool_start, th.cool_aim + 0.3)
+            elif soak == "heat":
+                th.heat_start = max(th.heat_start, th.heat_aim - 0.3)
         if (th.heat_start, th.cool_start) != (plan.start_low, plan.start_high):
             plan.start_low, plan.start_high, plan.act = th.heat_start, th.cool_start, "free"
 
-        prev = state.calls.get(zone.zone_id)
+        prev = state.calls.get(zid)
+        latch = _held_precondition(state, zid, now, temp, economy, th, (future_bands or {}).get(zid, []))
+        if latch:
+            # Pre-conditioning moves the band until the change it is for: the near edge to the next band's,
+            # the far edge out to it (pre-heating for a warmer band must not trigger cooling). Inside it the
+            # usual rules apply: heat to the aim, keep running, dry once it is warm enough.
+            if latch["call"] == "heat":
+                th.heat_start, th.heat_aim = max(th.heat_start, latch["edge"]), max(th.heat_aim, latch["aim"])
+            else:
+                th.cool_start, th.cool_aim = min(th.cool_start, latch["edge"]), min(th.cool_aim, latch["aim"])
+            plan.start_low, plan.start_high, plan.act = th.heat_start, th.cool_start, "pre"
         plan.call, plan.urgency, aim, why = _zone_call(temp, th, prev, zone.room_humidity, economy, band, s)
         if aim is not None:
             plan.target = aim
+        if latch and plan.call == latch["call"]:
+            until = datetime.fromisoformat(latch["until"])
+            plan.notes.append(f"pre-{plan.call}ing for {until.strftime('%H:%M')} ({latch['low']:g}–{latch['high']:g}°)")
         if why:
             plan.notes.append(why)
-        if soak and plan.call == soak:
+        if soak and plan.call == soak and not latch:
             soak_used.add(soak)
             plan.notes.append(f"free energy: pre-{soak}ing toward {plan.target:.1f}°")
 
-        # Pre-condition for an upcoming band (schedule change) if we'd otherwise be late.
-        if plan.call is None and not economy and future_bands and ac_rate:
-            pre = _precondition(zone.zone_id, temp, now, future_bands.get(zone.zone_id, []), ac_rate, s, drift)
+        # Pre-condition for an upcoming band (schedule change) if we'd otherwise be late. Takes over from drying.
+        if not latch and plan.call in (None, "dry") and not economy and future_bands and ac_rate:
+            pre = _precondition(zid, temp, now, future_bands.get(zid, []), ac_rate, s, drift)
             if pre:
-                plan.call, plan.target, plan.urgency, note, edge = pre
+                call, target, urgency, note, edge, when, fb = pre
+                plan.notes = [n for n in plan.notes if not n.startswith("humidity")]
+                plan.call, plan.target, plan.urgency = call, target, urgency
                 plan.notes.append(note)
-                if plan.call == "heat":
-                    plan.start_low = edge
+                # the far edge moves out to the next band's for as long as it lasts
+                if call == "heat":
+                    plan.start_low, plan.start_high = edge, max(th.cool_start, fb.high)
                 else:
-                    plan.start_high = edge
+                    plan.start_low, plan.start_high = min(th.heat_start, fb.low), edge
                 plan.act = "pre"
+                state.pre[zid] = {"call": call, "until": when.isoformat(), "aim": target, "edge": edge, "low": fb.low, "high": fb.high}
 
         # Hold off if we're only just outside the band and the room will drift back by itself.
         if plan.call in ("heat", "cool") and prev != plan.call and drift is not None and not any(n.startswith("pre-") for n in plan.notes):
             excursion = (band.low - temp) if plan.call == "heat" else (temp - band.high)
             # Only for band-driven calls; soak and pre-conditioning calls start inside the band on purpose.
             if 0 <= excursion <= s.hold_off_max_excursion:
-                future = drift(zone.zone_id, s.hold_off_window)
+                future = drift(zid, s.hold_off_window)
                 mins = int(s.hold_off_window.total_seconds() // 60)
                 if future is not None and plan.call == "heat" and future >= band.low + 0.2:
                     plan.notes.append(f"holding off: expected to warm to {future:.1f}° within {mins} min without AC")
@@ -274,6 +322,14 @@ def decide(
                 elif future is not None and plan.call == "cool" and future <= band.high - 0.2:
                     plan.notes.append(f"holding off: expected to cool to {future:.1f}° within {mins} min without AC")
                     plan.call, plan.urgency = None, 0.0
+
+        # Reached the aim: rather than stop and start again soon, keep the head on at its aim.
+        if plan.call is None and prev in ("heat", "cool"):
+            note = _keep_running(zid, prev, temp, th, drift, state, s)
+            if note:
+                plan.call, plan.urgency, plan.keep = prev, 0.05, True
+                plan.target = th.heat_aim if prev == "heat" else th.cool_aim
+                plan.notes.append(note)
 
     family, arb_reasons, lockout = _arbitrate(plans, state, now, s)
     reasons.extend(arb_reasons)
@@ -293,7 +349,9 @@ def decide(
             if plan.call and call_family != family:
                 plan.notes.append(f"wants {plan.call} but system is {family}; waiting")
         # Only remember calls we are actually serving; hysteresis applies to running heads.
-        state.calls[zone.zone_id] = plan.call if plan.hvac_mode != "off" else None
+        served = plan.call if plan.hvac_mode != "off" else None
+        _note_runs(state, zone.zone_id, state.calls.get(zone.zone_id), served, now, s)
+        state.calls[zone.zone_id] = served
 
     if family != state.family:
         if state.family != "off":
@@ -362,10 +420,11 @@ def _precondition(
     ac_rate: RateFn,
     s: DecisionSettings,
     drift: DriftFn | None = None,
-) -> tuple[str, float, float, str, float] | None:
+) -> tuple[str, float, float, str, float, datetime, ComfortBand] | None:
     """Start early if the next band needs a change we can't make in time.
 
-    Returns (direction, aim, urgency, note, the next band's start edge on that side)."""
+    Returns (direction, aim, urgency, note, the next band's start edge on that side, when the band
+    changes, the next band)."""
     for when, fb in future:
         lead = when - now
         if lead <= timedelta(0) or lead > s.precondition_horizon:
@@ -392,9 +451,88 @@ def _precondition(
                     f"pre-{direction}ing for {local} ({fb.low:g}–{fb.high:g}°): "
                     f"~{int(need.total_seconds() // 60)} min needed at {rate:.1f}°/h"
                 )
-                return direction, aim, 0.3 + gap, note, edge
+                return direction, aim, 0.3 + gap, note, edge, when, fb
         break  # only the next band change matters
     return None
+
+
+def _held_precondition(
+    state: DecisionState,
+    zone_id: str,
+    now: datetime,
+    temp: float,
+    economy: bool,
+    th: _Thresholds,
+    future: list[tuple[datetime, ComfortBand]],
+) -> dict[str, Any] | None:
+    """The zone's pre-conditioning if it carries on: until the band change it is for, while that change
+    is still coming (the schedule, a nudge or presence can change it) and nobody is away. While it carries
+    on, the far edge of the current band moves out to the next band's (``th`` is changed)."""
+    latch = state.pre.get(zone_id)
+    if not latch:
+        return None
+    try:
+        until = datetime.fromisoformat(latch["until"])
+        coming = any(
+            abs((when - until).total_seconds()) <= 120 and (fb.low, fb.high) == (latch["low"], latch["high"]) for when, fb in future
+        )
+    except (KeyError, TypeError, ValueError):
+        coming = False
+    if not coming or economy or now >= until:
+        state.pre.pop(zone_id, None)
+        return None
+    if latch["call"] == "heat":
+        far = max(th.cool_start, latch["high"])
+        if temp > far:  # warmer than even the next band allows: nothing left to pre-heat for
+            state.pre.pop(zone_id, None)
+            return None
+        th.cool_start = far
+    else:
+        far = min(th.heat_start, latch["low"])
+        if temp < far:
+            state.pre.pop(zone_id, None)
+            return None
+        th.heat_start = far
+    return latch
+
+
+def _keep_running(
+    zone_id: str, call: str, temp: float, th: _Thresholds, drift: DriftFn | None, state: DecisionState, s: DecisionSettings
+) -> str | None:
+    """Why the head should stay on at its aim instead of stopping, or None. It stays on when the room
+    would be back past where heating or cooling starts within ``keep_window``: by the model when it is
+    confident, otherwise because that is what happened after the last run."""
+    cool = call == "cool"
+    aim, start = (th.cool_aim, th.cool_start) if cool else (th.heat_aim, th.heat_start)
+    if (aim - temp if cool else temp - aim) > s.recover / 2:
+        return None  # the head is taking the room well past its aim: let it stop
+    mins = int(s.keep_window.total_seconds() // 60)
+    side = "above" if cool else "below"
+    future = drift(zone_id, s.keep_window) if drift is not None else None
+    if future is not None:
+        if (future >= start) if cool else (future <= start):
+            return f"keeping at {aim:.1f}°: would be back {side} {start:.1f}° within {mins} min without AC"
+        return None
+    if state.cycling.get(zone_id) == call:
+        return f"keeping at {aim:.1f}°: was back {side} {start:.1f}° within {mins} min last time"
+    return None
+
+
+def _note_runs(state: DecisionState, zone_id: str, before: str | None, after: str | None, now: datetime, s: DecisionSettings) -> None:
+    """Remember when heating or cooling stops, and whether the room needed it again within ``keep_window``."""
+    if before in ("heat", "cool") and after != before:
+        state.stopped[zone_id] = {"call": before, "at": now.isoformat()}
+    elif after in ("heat", "cool") and after != before:
+        last = state.stopped.get(zone_id)
+        if last and last.get("call") == after:
+            try:
+                soon = now - datetime.fromisoformat(last["at"]) < s.keep_window
+            except (KeyError, TypeError, ValueError):
+                soon = False
+            if soon:
+                state.cycling[zone_id] = after
+            else:
+                state.cycling.pop(zone_id, None)
 
 
 def _arbitrate(plans: dict[str, ZonePlan], state: DecisionState, now: datetime, s: DecisionSettings) -> tuple[str, list[str], bool]:
@@ -448,8 +586,11 @@ def _setpoint_for(zone: ZoneReading, plan: ZonePlan, learner: SetpointLearner | 
     boost = 0.0
     if plan.temp is not None and plan.hvac_mode in ("heat", "cool"):
         err = plan.target - plan.temp  # + means room is colder than wanted
-        boost = max(-s.boost_max, min(s.boost_max, s.boost_gain * err))
-        boost = max(0.0, boost) if plan.hvac_mode == "heat" else min(0.0, boost)
+        if plan.keep:  # holding the aim: trim the setpoint both ways
+            boost = max(-s.keep_trim_max, min(s.keep_trim_max, s.keep_trim_gain * err))
+        else:
+            boost = max(-s.boost_max, min(s.boost_max, s.boost_gain * err))
+            boost = max(0.0, boost) if plan.hvac_mode == "heat" else min(0.0, boost)
     raw = base + boost
     if learner and abs(learner.bias.get(family, 0.0)) > 0.05:
         plan.notes.append(f"learned {family} bias {learner.bias[family]:+.1f}° → setpoint {raw:.1f}° before rounding")

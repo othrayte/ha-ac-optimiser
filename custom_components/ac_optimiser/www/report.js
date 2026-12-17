@@ -173,13 +173,13 @@ class AcOptimiserReport extends HTMLElement {
     this._cardModel(grid, zones);
     this._cardBalance(grid, zones, any);
     this._cardDrift(grid, zones, any);
-    this._cardAc(grid, zones, any);
+    this._cardAc(grid, zones, any, entry);
     this._cardHead(grid, zones);
     this._cardTrust(grid, zones);
 
     const foot = document.createElement("div");
     foot.className = "foot";
-    foot.innerHTML = `The model, per room: <i>rate of change = k<sub>out</sub>·(outside − room) + k<sub>sun</sub>·sun + k<sub>zone</sub>·(other rooms − room) + k<sub>heat</sub>·heat kW + k<sub>cool</sub>·cool kW + internal gains</i>, fitted every 30 minutes. Values marked <span class="learning">learning</span> come from a model that isn't confident yet and will move. AC Optimiser ${esc(entry.version)}.`;
+    foot.innerHTML = `The model, per room: <i>rate of change = k<sub>out</sub>·(outside − room) + k<sub>sun</sub>·sun + k<sub>zone</sub>·(other rooms − room) + k<sub>heat</sub>·heating + k<sub>cool</sub>·cooling + the same for the half hour before + internal gains</i>, fitted every 30 minutes. Heating and cooling count whether the head was running, not its power. It is trusted once its error is under ${Math.round((entry.skill_needed || 0.7) * 100)}% of the error of assuming the temperature stays the same, with the AC off and while running. Values marked <span class="learning">learning</span> come from a model that isn't trusted yet and will move. AC Optimiser ${esc(entry.version)}.`;
     wrap.appendChild(foot);
   }
 
@@ -232,20 +232,20 @@ class AcOptimiserReport extends HTMLElement {
       const k = z.theta;
       const hold = k.k_out > 0.005 ? `loses ${Math.round(k.k_out * 100)}%/h of the gap to outside (~${Math.round(1 / k.k_out)} h)` : "barely loses heat to outside";
       box(roomX, mid(i) - boxH / 2, roomW, boxH, z.name + (z.confident ? "" : " (learning)"),
-        [hold, `sun ${sign(k.k_sun)} · heat ${sign(k.k_heat)} · cool ${sign(k.k_cool)} per kW · gains ${sign(k.bias, 2)}`], z.color);
+        [hold, `sun ${sign(k.k_sun)} · heat ${sign(z.steady.heat)} · cool ${sign(z.steady.cool)} running · gains ${sign(k.bias, 2)}`], z.color);
       arrow(150, H / 2, roomX - 4, mid(i), 1.5 + k.k_out * 25, "var(--secondary-text-color)", !z.confident,
         `${z.name}: each hour it closes ${Math.round(k.k_out * 100)}% of the gap to the outside temperature (time constant ${f1(1 / Math.max(k.k_out, 1e-3))} h)`);
     });
     const srcX = 720, srcW = 160;
-    const srcs = [["Sun", "full sun"], ["AC heads", "per kW"], ["People & appliances", "always on"]];
+    const srcs = [["Sun", "full sun"], ["AC heads", "while running"], ["People & appliances", "always on"]];
     const srcY = (j) => (H / (srcs.length + 1)) * (j + 1);
     srcs.forEach(([t, sub], j) => box(srcX, srcY(j) - 22, srcW, 44, t, [sub]));
     const rx = roomX + roomW + 4;
     zones.forEach((z, i) => {
       const k = z.theta, y = mid(i), dashed = !z.confident;
       arrow(srcX, srcY(0), rx, y - 18, 1.5 + k.k_sun * 5, "var(--state-sun-color, #f2a600)", dashed, `${z.name}: full sun warms it ${sign(k.k_sun)} °C/h`);
-      arrow(srcX, srcY(1), rx, y, 1.5 + Math.abs(k.k_cool) * 1.5, MODE.cool, dashed,
-        `${z.name}: 1 kW of heating ${sign(k.k_heat)} °C/h, 1 kW of cooling ${sign(k.k_cool)} °C/h`);
+      arrow(srcX, srcY(1), rx, y, 1.5 + Math.abs(z.steady.cool) * 1.5, MODE.cool, dashed,
+        `${z.name}: a running head heats ${sign(z.steady.heat)} °C/h or cools ${sign(z.steady.cool)} °C/h (more in its first half hour; the room rebounds after it stops)`);
       arrow(srcX, srcY(2), rx, y + 18, 1.5 + Math.abs(k.bias) * 6, "var(--secondary-text-color)", dashed,
         `${z.name}: internal gains ${sign(k.bias, 2)} °C/h, enough to sit ${f1(k.bias / Math.max(k.k_out, 1e-3))} °C above outside on their own`);
     });
@@ -345,12 +345,12 @@ class AcOptimiserReport extends HTMLElement {
   }
 
   // 4 · AC strength -------------------------------------------------------------------------------------
-  _cardAc(grid, zones, any) {
-    const card = this._card(grid, { kicker: "4 · AC strength", title: "What 1 kW of AC does to each room", q: "Learned warming and cooling per kW of electrical power, with how sure the model is (±2 standard deviations)." });
+  _cardAc(grid, zones, any, entry) {
+    const card = this._card(grid, { kicker: "4 · AC strength", title: "What a running head does to each room", q: "Learned warming and cooling once a head has run for half an hour (its first half hour does more), with how sure the model is (±2 standard deviations)." });
     if (!any) { this._empty(card, "Needs some learned data first."); return; }
     const rows = zones.filter((z) => z.samples > 0).flatMap((z) => [
-      { z, label: `${z.name} · heat`, v: z.theta.k_heat, sd: z.sd.k_heat },
-      { z, label: `${z.name} · cool`, v: z.theta.k_cool, sd: z.sd.k_cool },
+      { z, label: `${z.name} · heat`, v: z.steady.heat, sd: z.steady.heat_sd },
+      { z, label: `${z.name} · cool`, v: z.steady.cool, sd: z.steady.cool_sd },
     ]);
     const lim = Math.max(3, Math.ceil(Math.max(...rows.map((r) => Math.abs(r.v) + 2 * r.sd))));
     const W = 520, rowH = 34, H = rows.length * rowH + 44, x0 = 150, x1 = 465;
@@ -360,17 +360,19 @@ class AcOptimiserReport extends HTMLElement {
       el(s, "line", { x1: X(v), x2: X(v), y1: 6, y2: H - 30, stroke: "var(--divider-color)", "stroke-opacity": v === 0 ? 1 : 0.4 });
       el(s, "text", { x: X(v), y: H - 16, "text-anchor": "middle" }, v > 0 ? `+${v}` : v < 0 ? `−${-v}` : "0");
     }
-    el(s, "text", { x: (x0 + x1) / 2, y: H - 2, "text-anchor": "middle" }, "°C per hour per kW");
+    el(s, "text", { x: (x0 + x1) / 2, y: H - 2, "text-anchor": "middle" }, "°C per hour");
     rows.forEach((r, i) => {
       const y = 10 + i * rowH, a = X(0), bx = X(r.v);
       el(s, "text", { x: x0 - 8, y: y + 12, "text-anchor": "end", class: "lbl" }, r.label);
       const g = el(s, "g");
       el(g, "rect", { x: Math.min(a, bx), y, width: Math.max(1, Math.abs(bx - a)), height: 16, rx: 4, fill: r.z.color, "fill-opacity": r.z.confident ? 1 : 0.5 });
       el(g, "line", { x1: X(r.v - 2 * r.sd), x2: X(r.v + 2 * r.sd), y1: y + 8, y2: y + 8, stroke: "var(--primary-text-color)", "stroke-width": 1.5 });
-      tip(g, `${r.label}: ${sign(r.v, 2)} °C/h per kW (±${(2 * r.sd).toFixed(2)})`);
+      tip(g, `${r.label}: ${sign(r.v, 2)} °C/h (±${(2 * r.sd).toFixed(2)})`);
       el(s, "text", { x: W - 4, y: y + 12, "text-anchor": "end", class: "lbl" }, sign(r.v));
     });
-    const says = zones.filter((z) => z.samples > 0).map((z) => `${esc(z.name)} draws about ${f1(z.typical_kw)} kW when running, so a typical run moves it <b>${sign(z.theta.k_heat * z.typical_kw)} °C/h heating</b> or <b>${sign(z.theta.k_cool * z.typical_kw)} °C/h cooling</b>${this._learningTag(z)}`);
+    const says = zones.filter((z) => z.samples > 0).map((z) => `${esc(z.name)} draws about ${f1(z.typical_kw)} kW running on its own and, once running, moves it <b>${sign(z.steady.heat)} °C/h heating</b> or <b>${sign(z.steady.cool)} °C/h cooling</b>${this._learningTag(z)}`);
+    const from = { measured: "measured while every head is off", option: "set in the options", default: "a default until it is measured with every head off" }[entry.standby_from];
+    if (entry.standby_w != null && from) says.push(`With every head off the AC draws ${f1(entry.standby_w)} W (${from})`);
     this._says(card, says.join(". ") + ".");
   }
 
@@ -445,8 +447,10 @@ class AcOptimiserReport extends HTMLElement {
       const r2 = vp > 0 && va > 0 ? (cov * cov) / (vp * va) : 0;
       const clipped = z.fit.filter((r) => Math.abs(r[0]) > lim || Math.abs(r[1]) > lim).length;
       if (clipped) el(s, "text", { x: b.x1, y: b.y0 - 6, "text-anchor": "end" }, `${clipped} beyond ±${lim} drawn on the edge`);
+      const vs = (k, label) => { const v = (z.skill || {})[k]; return v ? `${label} ${v[0].toFixed(2)} vs ${v[1].toFixed(2)} for no change` : null; };
+      const skill = [vs("off", "AC off"), vs("running", "running")].filter(Boolean).join(", ");
       says.push(n >= 20
-        ? `${esc(z.name)}: typical error <b>${z.rmse.toFixed(2)} °C/h</b>, explains <b>${Math.round(r2 * 100)}%</b> of the ups and downs (${n} samples)`
+        ? `${esc(z.name)}: typical error <b>${z.rmse.toFixed(2)} °C/h</b>, explains <b>${Math.round(r2 * 100)}%</b> of the ups and downs (${n} samples)${skill ? `; ${skill} °C/h` : ""}`
         : `${esc(z.name)}: only ${n} sample${n === 1 ? "" : "s"} so far`);
     });
     this._says(card, says.join("; ") + ". Dots on the dashed line are perfect predictions. The rest is what the model can't see: doors, windows, cooking, showers, people, and clouds its sun estimate misses.");

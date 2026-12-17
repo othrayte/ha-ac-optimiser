@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "ac_optimiser"
-VERSION = "0.5.0"
+VERSION = "0.6.0b1"
 
 UPDATE_INTERVAL = timedelta(minutes=5)
 FORECAST_REFRESH = timedelta(minutes=30)
@@ -50,7 +50,7 @@ OPT_DRY_ON = "dry_on"
 OPT_DRY_OFF = "dry_off"
 OPT_SOAK_SHIFT = "soak_shift"
 OPT_NUDGE_HOURS = "nudge_hours"
-OPT_AC_STANDBY_W = "ac_standby_w"
+OPT_AC_STANDBY_W = "ac_standby_override_w"  # unset: measured (the old "ac_standby_w" is ignored)
 OPT_MANUAL_PAUSE_H = "manual_pause_hours"
 
 DEFAULT_OPTIONS = {
@@ -64,7 +64,6 @@ DEFAULT_OPTIONS = {
     OPT_DRY_OFF: 58.0,
     OPT_SOAK_SHIFT: 1.5,
     OPT_NUDGE_HOURS: 3.0,
-    OPT_AC_STANDBY_W: 60.0,
     OPT_MANUAL_PAUSE_H: 2.0,
 }
 

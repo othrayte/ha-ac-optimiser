@@ -12,7 +12,7 @@ Zone point:
     h       [low, high] band with someone home and no nudge, when different from ``b``
     aw      [low, high] the away band, while arriving (the band tightens from this to ``h``)
     pr      "away" | "arriving" (left out when someone is home)
-    n       total nudge in °C
+    n       total nudge in °C, as applied (capped like the band)
     m       mode the optimiser commanded (left out when "off")
     hm, hs  the head's reported mode and setpoint
     w       what the zone wants: "heat" | "cool" | "dry"
@@ -35,7 +35,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from .comfort import ComfortSettings, active_nudges, comfort_band
+from .comfort import MAX_TOTAL_NUDGE, ComfortSettings, active_nudges, comfort_band
 from .decision import Decision, ZonePlan
 from .types import ComfortBand
 
@@ -78,6 +78,7 @@ def bands_for(
             away, _ = comfort_band(zone_id, schedule, when, settings, occupied=False, arriving=False, nudges=[])
             out["aw"] = _pair(away)
     shift = sum(n.delta for n in active_nudges(nudges, zone_id, when))
+    shift = max(-MAX_TOTAL_NUDGE, min(MAX_TOTAL_NUDGE, shift))  # as applied to the band
     if shift:
         out["n"] = round(shift, 2)
     return out
@@ -162,6 +163,27 @@ def _f(v: Any) -> float | None:
 
 
 Points = tuple[dict[str, Any], dict[str, dict[str, Any]]]  # one cycle: the system point and the zone points
+
+
+def edges_in_force(p: dict[str, Any]) -> tuple[float, float] | None:
+    """Where heating and cooling start at a zone point, as the room card draws its edges: the band
+    (schedule, presence and nudge), moved by free energy or pre-conditioning."""
+    band = p.get("b")
+    if not band:
+        return None
+    bot, top = float(band[0]), float(band[1])
+    e = p.get("e")
+    if e:
+        pre = p.get("a") == "pre"
+        if e[1] < top:
+            top = float(e[1])
+        if e[0] > bot:
+            bot = float(e[0])
+        if pre and e[1] > top:  # pre-conditioning moves the far edge out to the next band's
+            top = float(e[1])
+        if pre and e[0] < bot:
+            bot = float(e[0])
+    return bot, top
 
 
 def sample_points(row: dict[str, str], zone_ids: list[str], settings: ComfortSettings) -> Points | None:

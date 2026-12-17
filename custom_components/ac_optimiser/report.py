@@ -17,7 +17,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from .const import CONF_ZONE_ID, CONF_ZONE_NAME, DOMAIN, VERSION
-from .core.thermal import FEATURES
+from .core.thermal import FEATURES, MIN_SAMPLES, SKILL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +37,11 @@ def build_report(coord: Any) -> dict[str, Any]:
         m = engine.models[zid]
         model = m.thermal.model
         sd = [math.sqrt(max(model.p[i][i], 0.0) * model.mse) for i in range(len(FEATURES))]
+
+        def steady_sd(i: int, j: int, m: Any = model) -> float:  # of theta[i] + theta[j]
+            return math.sqrt(max(m.p[i][i] + m.p[j][j] + 2 * m.p[i][j], 0.0) * m.mse)
+
+        skill = {k: m.thermal.skill(k == "running") for k in ("off", "running")}
         band = bands.get(zid)
         zones.append(
             {
@@ -48,6 +53,11 @@ def build_report(coord: Any) -> dict[str, Any]:
                 "theta": {k: round(v, 4) for k, v in zip(FEATURES, model.theta)},
                 "sd": {k: round(v, 4) for k, v in zip(FEATURES, sd)},
                 "typical_kw": round(m.typical_kw, 3),
+                # once a head has been running half an hour (the first half hour does more)
+                "steady": {"heat": round(model.steady_heat, 3), "heat_sd": round(steady_sd(3, 5), 3),
+                           "cool": round(model.steady_cool, 3), "cool_sd": round(steady_sd(4, 6), 3)},
+                # [model error, no-change error, samples] over the recent samples, AC off / running
+                "skill": {k: None if v is None else [round(v[0], 3), round(v[1], 3), v[2]] for k, v in skill.items()},
                 "setpoint_bias": {k: round(v, 2) for k, v in m.setpoint.bias.items()},
                 "setpoint_count": dict(m.setpoint.count),
                 "head_offset": {s: round(offs.get(0, 0.0), 2) for s, offs in m.lag.offset.items()},
@@ -61,7 +71,11 @@ def build_report(coord: Any) -> dict[str, Any]:
         "entry_id": coord.config_entry.entry_id,
         "title": coord.config_entry.title,
         "version": VERSION,
-        "confident_samples": 150,
+        "confident_samples": MIN_SAMPLES,
+        "skill_needed": SKILL,
+        "standby_w": round(engine.standby_w, 1),
+        # where the standby power comes from: the option, measured with every head off, or a default until measured
+        "standby_from": "option" if engine.settings.standby_w is not None else "default" if engine.standby.watts is None else "measured",
         "zones": zones,
     }
 

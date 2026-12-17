@@ -81,6 +81,17 @@ def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> l
 
         return get
 
+    def steady(heat: bool) -> Callable[[AcOptimiserCoordinator], float | None]:
+        """°C/h the head moves the room while it keeps running (cooling as a positive number)."""
+
+        def get(c: AcOptimiserCoordinator) -> float | None:
+            model = c.engine.models[zid].thermal.model
+            if model.samples == 0:
+                return None
+            return round(model.steady_heat if heat else -model.steady_cool, 3)
+
+        return get
+
     def time_constant(c: AcOptimiserCoordinator) -> float | None:
         v = _theta(c, zid, 0)
         return None if not v else round(1 / v, 1)
@@ -90,7 +101,6 @@ def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> l
         return None if mae is None else round(mae, 3)
 
     rate = "°C/h"
-    per_kw = "°C/h/kW"
     return [
         _ValueSensor(coord, "band_low", band(0), zid, name, **temp, icon="mdi:thermometer-chevron-down"),
         _ValueSensor(coord, "band_high", band(1), zid, name, **temp, icon="mdi:thermometer-chevron-up"),
@@ -100,8 +110,8 @@ def _zone_value_sensors(coord: AcOptimiserCoordinator, zid: str, name: str) -> l
         ),
         _ValueSensor(coord, "heat_loss_time_constant", time_constant, zid, name, unit="h", precision=1, icon="mdi:home-clock", **diag),
         _ValueSensor(coord, "sun_gain", k(1), zid, name, unit=rate, precision=2, icon="mdi:weather-sunny", **diag),
-        _ValueSensor(coord, "heating_effect", k(3), zid, name, unit=per_kw, precision=2, icon="mdi:fire", **diag),
-        _ValueSensor(coord, "cooling_effect", k(4, -1.0), zid, name, unit=per_kw, precision=2, icon="mdi:snowflake", **diag),
+        _ValueSensor(coord, "heating_effect", steady(True), zid, name, unit=rate, precision=2, icon="mdi:fire", **diag),
+        _ValueSensor(coord, "cooling_effect", steady(False), zid, name, unit=rate, precision=2, icon="mdi:snowflake", **diag),
         _ValueSensor(
             coord, "model_error", lambda c: round(c.engine.models[zid].thermal.model.rmse, 3), zid, name,
             unit=rate, precision=2, icon="mdi:chart-bell-curve", **diag,
@@ -433,9 +443,14 @@ class HeadModelSensor(_ZoneSensor):
 
     @property
     def native_value(self) -> float | None:
-        """Room minus head setpoint once settled, in the current system family (heat default)."""
-        models = self.coordinator.engine.models[self.zone_id]
-        fam = "cool" if self.coordinator.data.decision.mode.family == "cool" else "heat"
+        """Room minus head setpoint once settled, for the family the system is in or last ran in
+        (heat until it has run), so the value doesn't flip to the other family's whenever it stops."""
+        engine = self.coordinator.engine
+        models = engine.models[self.zone_id]
+        fam = self.coordinator.data.decision.mode.family
+        if fam == "off":
+            fam = engine.state.last_active_family
+        fam = "cool" if fam == "cool" else "heat"
         return round(models.setpoint.bias[fam], 2)
 
     @property

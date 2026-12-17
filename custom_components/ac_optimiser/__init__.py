@@ -6,14 +6,16 @@ Off by default it only learns and proposes; with "Active control" on it runs the
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.typing import ConfigType
 
 from . import card, report, status_cards
@@ -89,6 +91,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: AcOptimiserConfigEntry) 
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    entry.async_create_background_task(hass, coordinator.async_start_background(), f"{DOMAIN} relearn")
+
+    @callback
+    def _hourly(now: datetime) -> None:
+        entry.async_create_background_task(hass, coordinator.async_write_hours(), f"{DOMAIN} hourly statistics")
+
+    entry.async_on_unload(async_track_time_change(hass, _hourly, minute=3, second=0))  # a few minutes past each hour
     # The hub device first, so each zone's device can name it as its parent.
     hub = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,

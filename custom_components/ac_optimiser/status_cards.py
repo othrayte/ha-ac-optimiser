@@ -5,14 +5,15 @@ card what it draws for the optimiser an entity belongs to: the timeline (core/ti
 prediction and the natural change. With a zone's entity it returns that zone only.
 
 ``ac_optimiser/history`` gives the dialog older times as it scrolls back: the points recorded with
-the Decision sensor, as far back as the recorder keeps them, then the sample log before that.
+the Decision sensor, as far back as the recorder keeps them. Before that, a room's dialog gets its
+hourly statistics (``long_term``) and the optimiser's dialog the sample log (as does a room's without
+the recorder).
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from functools import partial
+from datetime import datetime, timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -21,6 +22,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from . import long_term
 from .const import DOMAIN, VERSION
 from .core.timeline import decision_points
 from .report import STATIC_URL
@@ -28,6 +30,7 @@ from .report import STATIC_URL
 _LOGGER = logging.getLogger(__name__)
 CARDS_URL = f"{STATIC_URL}/status-cards.js?v={VERSION}"
 _DATA_KEY = f"{DOMAIN}_status_cards_registered"
+MAX_BACK_DAYS = 31  # how far back the dialog scrolls (MAX_BACK in the cards)
 
 
 def _resolve(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> tuple[Any, str | None, str | None, str | None] | None:
@@ -76,34 +79,56 @@ async def _ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConne
     start, end = dt_util.as_local(dt_util.utc_from_timestamp(msg["start"])), dt_util.as_local(dt_util.utc_from_timestamp(msg["end"]))
     system, zones = [], {}
     try:
-        system, zones = await _recorded(hass, coord, decision, control, zone, start, end)
+        system, zones = await recorded_points(hass, coord, decision, control, zone, start, end)
     except Exception:  # the dialog falls back to the sample log
         _LOGGER.debug("Could not read the Decision sensor's history", exc_info=True)
     first = system[0]["t"] if system else int(end.timestamp())
-    if first > start.timestamp() + 900:  # older than the recorder keeps
-        old_system, old_zones = await hass.async_add_executor_job(coord.sample_history, start, dt_util.as_local(dt_util.utc_from_timestamp(first)), zone)
-        system = old_system + system
-        for zid, pts in old_zones.items():
-            zones[zid] = pts + zones.get(zid, [])
-    oldest = await hass.async_add_executor_job(coord.first_sample_time)
+    older = first > start.timestamp() + 900  # older than the recorder keeps
+    hours: dict[str, list[dict[str, Any]]] = {}
+    oldest = None
+    if zone is not None and "recorder" in hass.config.components:
+        # A room: its hourly statistics, which HA keeps for good.
+        try:
+            if older:
+                hours = await long_term.async_read_hours(hass, [zone], start, dt_util.utc_from_timestamp(first))
+            oldest = await long_term.async_first_hour(hass, [zone], dt_util.now() - timedelta(days=MAX_BACK_DAYS))
+        except Exception:
+            _LOGGER.debug("Could not read the hourly statistics", exc_info=True)
+    if zone is None or oldest is None:
+        # The optimiser, or a room without hourly statistics (no recorder, or not written yet): the sample log.
+        if older:
+            old_system, old_zones = await hass.async_add_executor_job(coord.sample_history, start, dt_util.as_local(dt_util.utc_from_timestamp(first)), zone)
+            system = old_system + system
+            for zid, pts in old_zones.items():
+                zones[zid] = pts + zones.get(zid, [])
+        oldest = await hass.async_add_executor_job(coord.first_sample_time)
     if system and (oldest is None or system[0]["t"] < oldest):
         oldest = system[0]["t"]
-    connection.send_result(msg["id"], {"system": system, "zones": zones, "oldest": oldest})
+    connection.send_result(msg["id"], {"system": system, "zones": zones, "hours": hours, "oldest": oldest})
 
 
-async def _recorded(
+async def recorded_points(
     hass: HomeAssistant, coord: Any, decision: str | None, control: str | None, zone: str | None, start: datetime, end: datetime
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Points from the recorded states of the Decision sensor, oldest first, one per cycle. States
-    recorded before it carried its points also need the Control status sensor's state at the time."""
+    recorded before it carried its points also need the Control status sensor's state at the time.
+    Read and decoded in the recorder's executor."""
     if decision is None or "recorder" not in hass.config.components:
         return [], {}
-    from homeassistant.components.recorder import get_instance, history
+    from homeassistant.components.recorder import get_instance
+
+    return await get_instance(hass).async_add_executor_job(
+        _points, hass, coord.engine.settings.comfort, decision, control, zone, start, end
+    )
+
+
+def _points(
+    hass: HomeAssistant, comfort: Any, decision: str, control: str | None, zone: str | None, start: datetime, end: datetime
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    from homeassistant.components.recorder import history
 
     ids = [decision] + ([control] if control else [])
-    states = await get_instance(hass).async_add_executor_job(
-        partial(history.get_significant_states, hass, start, end, ids, significant_changes_only=False)  # every cycle, not only new headlines
-    )
+    states = history.get_significant_states(hass, start, end, ids, significant_changes_only=False)  # every cycle, not only new headlines
     changes = [(st.last_updated.timestamp(), st.state) for st in states.get(control, [])] if control else []
     system: list[dict[str, Any]] = []
     zones: dict[str, list[dict[str, Any]]] = {}
@@ -114,7 +139,7 @@ async def _recorded(
         while i < len(changes) and changes[i][0] <= when + 5:  # written in the same cycle, just after the decision
             status = changes[i][1]
             i += 1
-        pts = decision_points(dict(st.attributes), coord.engine.settings.comfort, status)
+        pts = decision_points(dict(st.attributes), comfort, status)
         if pts is None or not a <= pts[0]["t"] < b or (system and pts[0]["t"] <= system[-1]["t"]):
             continue
         system.append(pts[0])

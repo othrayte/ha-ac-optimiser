@@ -501,7 +501,7 @@ async def test_model_report_over_websocket(hass: HomeAssistant, world, hass_ws_c
     zone = report["zones"][0]
     for key in ("theta", "sd", "head_offset", "head_samples", "fit", "setpoint_bias", "band"):
         assert key in zone, key
-    assert set(zone["theta"]) == {"k_out", "k_sun", "k_zone", "k_heat", "k_cool", "bias"}
+    assert set(zone["theta"]) == {"k_out", "k_sun", "k_zone", "k_heat", "k_cool", "k_heat_after", "k_cool_after", "bias"}
     assert zone["band"]["low"] == 19.0
     # Every device links to the report page.
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
@@ -611,7 +611,7 @@ async def test_status_card_history_from_the_sample_log(hass: HomeAssistant, worl
 
     await client.send_json_auto_id({"type": f"{DOMAIN}/history", "entity_id": "sensor.ac_optimiser_decision", "start": t - 7200, "end": t - 3600})
     msg = await client.receive_json()
-    assert msg["result"] == {"system": [], "zones": {}, "oldest": t}
+    assert msg["result"] == {"system": [], "zones": {}, "hours": {}, "oldest": t}
 
 
 async def test_sample_history_across_a_month_boundary(hass: HomeAssistant, world) -> None:

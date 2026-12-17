@@ -10,10 +10,10 @@ One brain for a multi-head split system: a single shared mode for all heads, com
 | --- | --- |
 | Two heads on one outdoor unit can't heat and cool at once | One system mode (heat / cool / dry / off). When rooms disagree, the higher weighted need wins. There is a minimum dwell time and a 5-minute reversal lockout. The other head waits, and the reason sensor says so. |
 | Less conditioning when away, but not none | Each zone's schedule band (min/max) is widened by `away_widen` on each side while nobody is home. An "arriving soon" entity, for example `timer.precondition_house`, restores the full band. |
-| Use solar that would otherwise be curtailed | Every kWh is priced at its opportunity cost: import price, feed-in forgone, value of stored battery energy, or ~0 when the battery is full and export isn't wanted. On free energy, if the forecast says it will help, it pre-cools or pre-heats toward the useful side of the band. |
+| Use solar that would otherwise be curtailed | Every kWh is priced at its opportunity cost: import price, feed-in forgone, value of stored battery energy, or ~0 when the battery is full and export isn't wanted. On free energy, the optimiser pre-cools or pre-heats toward the useful side of the band when the forecast says it will help. It also does so when the room is already warmer than the home band's cooling aim, or colder than its heating aim. |
 | The head's sensor isn't the room | Per head, it learns where the room settles relative to the setpoint (per mode) and sends a compensated setpoint. It also learns how the head's own reading tracks the room, for diagnostics and as a fallback when the room sensor drops out. |
-| Pre-heat, pre-cool, hold off, dry | Pre-conditions ahead of a band change, such as a warm 6am wake-up block, using the learned heating or cooling rate. It skips that if the room will drift there by itself. It holds off when a room is only just outside its band and the model says it will recover. Auto-dry runs when humidity is high and no heating or cooling is needed. |
-| Get better over time | A grey-box thermal model per room (outdoor, sun, other room, AC heat or cool kW, bias) is fitted online by recursive least squares, with a forgetting factor and physical bounds. |
+| Pre-heat, pre-cool, hold off, dry | Pre-conditions ahead of a band change, such as a warm 6am wake-up block, using the learned heating or cooling rate. It skips that if the room will drift there by itself. Once pre-conditioning starts, it carries on until the band change, with heating or cooling starting at the next block's edge. When the room would need the AC again within 45 minutes, the head stays on at its aim and holds the room itself, instead of stopping and starting again. It holds off when a room is only just outside its band and the model says it will recover. Auto-dry runs when humidity is high and no heating or cooling is needed. |
+| Get better over time | A grey-box thermal model per room (outdoor, sun, other room, whether the head is heating or cooling now and in the half hour before, bias) is fitted online by recursive least squares, with a forgetting factor and physical bounds. |
 | Daily schedules with nudges | Uses `schedule` helpers whose blocks carry `min`/`max` data (optionally `target`). Nudges shift a zone ±°C for a set time (3 h by default) via buttons or the `ac_optimiser.nudge` action. |
 
 ## Entities
@@ -33,7 +33,7 @@ On the "AC Optimiser" device:
   - Learned data (diagnostic, recorded so it can be graphed):
     - `…_heat_loss_time_constant` (h)
     - `…_sun_gain` (°C/h)
-    - `…_heating_effect` / `…_cooling_effect` (°C/h per kW)
+    - `…_heating_effect` / `…_cooling_effect` (°C/h once a head has run for half an hour)
     - `…_model_error` (°C/h)
     - `…_1_h_prediction_error` (°C, checked against what really happened while the AC was off)
     - `…_heat_setpoint_bias` / `…_cool_setpoint_bias` (°C)
@@ -51,7 +51,7 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
 **Before you turn it on:**
 - **Disable your own AC automations** and anything else that sets the heads' mode or temperature, including Sensibo's **Climate React**. Anything that changes a head looks like a manual change and pauses control (see below). Automations that only change the fan speed are fine.
 - It works from the first day. The comfort bands, schedule, presence, solar soak and the shared mode don't depend on learned data. A few things improve as it learns:
-  - **hold-off** (leaving the AC off when the room will drift back by itself) starts once a room's thermal model is confident, about 3 days;
+  - **hold-off** (leaving the AC off when the room will drift back by itself) starts once a room's thermal model is confident, after at least a day of data;
   - **pre-conditioning** works from the start, but assumes a conservative 2 °C/h until it has learned how fast each room really heats or cools;
   - **setpoint correction** starts at zero, so at first the setpoint is the target plus a boost while the room is short of it. Heads typically read warm while heating, so the first heating runs may stop a little early until it has learned that.
 
@@ -73,12 +73,12 @@ With **Active control** on, every 5 minutes (and straight after a nudge) the opt
 
 While the optimiser only observes, nothing has actually been saved. These sensors therefore show **potential** savings: what would change if the optimiser were in control.
 
-- **How it's estimated.** A *digital twin* of each room runs the optimiser's own decisions on simulated room temperatures, moved by the learned thermal model with the real weather. Its AC power comes from the same model (the power needed to cancel the room's heat gain or loss, plus recovery toward the target).
+- **How it's estimated.** A *digital twin* of each room runs the optimiser's own decisions on simulated room temperatures, moved by the learned thermal model with the real weather. Its AC power is each running head at the power it typically draws when running on its own, learned from the AC power sensor.
   - The twin's energy and cost are compared with what your AC actually used.
   - Both sides are priced at the same marginal price each 5 minutes. Soaking up curtailed solar therefore costs energy but no money.
 - **Comfort is part of the comparison.** The attributes also give each side's *degree-hours outside the comfort band*. A negative saving alongside much better comfort means your current setup is cheaper because it lets rooms drift outside your schedule.
 - **Limits:**
-  - It only runs once each room's thermal model is confident, which takes about 3 days of data.
+  - It only runs once each room's thermal model is confident, which takes at least a day of data.
   - The twin is re-synced to the real rooms at midnight, so model error can't build up for more than a day.
   - It is an estimate. It is as good as the learned model, and the *1 h prediction error* sensor shows how good that is.
 
@@ -163,8 +163,8 @@ show_natural: true                                        # the natural change l
 With `show_controls: true`, a cooler (−) and a warmer (+) button go either side of the band, next to the temperature. While the room is nudged, the band is in the heating or cooling colour with the time left under it; tap it to go back to the schedule. On a card too narrow for the buttons (about 290 px), a faint ± follows the band; tap the band to open the buttons in a small popup. These do the same as the room's *cooler*, *warmer* and *clear nudges* buttons.
 
 - **Lines:** the blue line is where cooling starts and the orange line is where heating starts. The side whose mode is running is drawn strong, with a fade beyond it.
-- **Striped:** the band was loosened: nobody home, or the loose side of a nudge.
-- **Tinted, with an icon:** something tightened the band. A thin dashed line marks where the edge would have been. The tint shows while that mode runs; the icon stays.
+- **Striped:** the band was loosened: nobody home, the loose side of a nudge, or the far side while pre-conditioning for the next block.
+- **Tinted, with an icon:** something tightened the band. A thin dashed line marks where the edge would be from the schedule and presence alone, including its steps at schedule changes. The tint shows while that mode runs; the icon stays.
   - Lightning: free energy.
   - Clock: pre-conditioning for the next schedule block.
   - Arrow: a nudge.
@@ -174,7 +174,7 @@ With `show_controls: true`, a cooler (−) and a warmer (+) button go either sid
 - **Striped fade:** the room wanted heating or cooling that didn't run (waiting for the other mode, the reversal lockout, or Active control off).
 - **After "now":** *Prediction* (dashed) is what the optimiser expects with its plan, and *Natural change* (dotted) is where the room drifts with the AC off (`show_natural: false` hides it). With Active control off, the prediction is what happens if the heads are left as they are.
 
-The prediction needs every room's thermal model to be confident (about 3 days of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
+A room's predicted temperature appears once its thermal model is confident (at least a day of learning). It assumes presence stays as it is and that free energy lasts at most an hour. The cards keep 26 hours of history. On the first start with the cards, the last day is rebuilt from the sample log; that history shows what the heads did, without the reasons.
 
 ## Larger view
 
@@ -186,7 +186,7 @@ Tap or click the optimiser card or a room card to open a larger view, like HA's 
 - **Clock times** along the bottom.
 - **Values:** the room view labels the edge in force with its temperature. The optimiser view shows each room's target in its row and an icon for the energy source.
 - **Wide view:** the expand button widens the dialog at the same scale, so it shows more hours.
-- **Scrolling back:** drag or scroll the graph to see older times, up to 31 days back. Older times load a day at a time: first from HA's recorder (10 days unless `purge_keep_days` is set), then from the sample log. Times from the sample log show what the heads did, without the reasons. Times recorded before this version have none of the room card's tinted marks (free energy, pre-conditioning, nudges, arriving soon, manual changes), and show a lockout as waiting.
+- **Scrolling back:** drag or scroll the graph to see older times, up to 31 days back. Older times load a day at a time: first from HA's recorder (10 days unless `purge_keep_days` is set), then, in a room's view, from its [hourly statistics](#hourly-statistics), and in the optimiser's view from the sample log. An hour from the statistics shows the room's mean temperature with its range, the edges in force, and how much of the hour each mode ran, without the marks or reasons. Times from the sample log show what the heads did, without the reasons. Times recorded before this version have none of the room card's tinted marks (free energy, pre-conditioning, nudges, arriving soon, manual changes), and show a lockout as waiting.
 - The gear button opens the AC Optimiser device page.
 
 <img src="docs/images/optimiser-dialog.png" alt="The larger view of the optimiser card, with the Active control switch and a row per room" width="580">
@@ -209,16 +209,32 @@ Tap the name or icon to open the comfort target's dialog.
 
 Open any AC Optimiser device (Settings → Devices & services → AC Optimiser) and click **Visit**. This opens a page, not in the sidebar, that shows what the thermal model has learned about each room. It is rebuilt from the live model every time you open it.
 
-1. **The model:** a diagram of what moves each room's temperature. It shows heat lost to outside, sun, the AC per kW, people and appliances, and heat borrowed from the other rooms. Thicker arrows mean stronger effects.
+1. **The model:** a diagram of what moves each room's temperature. It shows heat lost to outside, sun, a running AC head, people and appliances, and heat borrowed from the other rooms. Thicker arrows mean stronger effects.
 2. **Balance point:** where each room would settle with the AC off at any outside temperature, at night and on a sunny day, against your current comfort band. Where a line crosses the band, no AC is needed.
 3. **Drift:** how fast each room drifts with the AC off from a starting temperature you pick.
-4. **AC strength:** what 1 kW of heating or cooling does to each room, with how sure the model is.
+4. **AC strength:** what a running head does to each room's temperature, with how sure the model is.
 5. **Head vs room:** how far each head's own reading is from the room, while idle, cooling and heating. It also shows how far each room settles from its setpoint.
 6. **Trust:** every recent 30-minute sample, comparing predicted and actual change, coloured by what the AC was doing. It shows how much of each room's behaviour the model explains.
 
 On a new install the page shows learning progress until there is enough data.
 
-Every 5-minute cycle is also appended to `<config>/ac_optimiser/samples-YYYY-MM.csv`, which HA backups include. The recorder keeps only about 10 days, so this is the long-term training and backtest record. Learned parameters are kept in `.storage/ac_optimiser.models`, keyed by climate entity, so they survive removing and re-adding the integration.
+On first start, for a new zone, and after an update that changes how the optimiser learns, the optimiser learns from what HA's recorder already holds: the rooms' temperatures, the heads, the outdoor temperature, the cloud cover and the AC's power. It reads up to 30 days back, as far as the recorder keeps them (10 days unless `purge_keep_days` is set), and the sample log before that. With enough of that history, the thermal model can be confident once this learning finishes, shortly after setup.
+
+Every 5-minute cycle is also appended to `<config>/ac_optimiser/samples-YYYY-MM.csv`, which HA backups include. The optimiser card's larger view, learning from past data, and the hourly statistics read the sample log for times older than the recorder keeps. Learned parameters are kept in `.storage/ac_optimiser.models`, keyed by climate entity, so they survive removing and re-adding the integration.
+
+## Hourly statistics
+
+The optimiser writes its own hourly statistics to HA's recorder, named `ac_optimiser:…`. HA keeps them like any sensor's long-term statistics, with no time limit. A room's larger view shows them for times older than the recorder's states. They are also kept so that later versions can learn from more than the recorder's 10 days.
+
+| Statistic | Each hour |
+|---|---|
+| `ac_optimiser:<zone>_temperature` | The room's temperature: mean, min and max. |
+| `ac_optimiser:<zone>_heat_edge`, `ac_optimiser:<zone>_cool_edge` | Where heating and cooling start, including free energy and pre-conditioning: mean, min and max. Hours filled in from the sample log have the band without free energy or pre-conditioning. |
+| `ac_optimiser:<zone>_heating`, `_cooling`, `_drying` | The share of the hour the head was running in that mode, in %. A head counts as running while it is in that mode and the AC draws more than 50 W above its standby power (without an AC power sensor, whenever it is in that mode). |
+| `ac_optimiser:outdoor_temperature` | Mean, min and max. |
+| `ac_optimiser:sun` | The sun input the thermal model uses, from 0 to 1. |
+
+`<zone>` is the zone id, set from the zone's name when the zone was added, for example `living_room`. Each hour is written 3 minutes after it ends. On start, the integration also writes every hour missing since the last one written, from what the recorder holds and the sample log before that (on first start, or for a zone just added, up to 30 days back). HA's **Statistics graph** card can show them.
 
 ## Install
 
@@ -253,7 +269,7 @@ Nothing touches your AC until you turn on **Active control**. Until then, a wron
   - Use a narrow band (e.g. `min: 23, max: 24`) for a warm wake-up. It pre-heats ahead of time to meet it.
   - You can also add `target: 21` to say where in the band you'd like to be. It is used for display, for nudges, and with the *home tolerance* option.
 - **A room temperature sensor in each zone**, away from the head's airflow. The head's own reading isn't the room, which is the whole point.
-- **A power meter on the AC circuit, strongly recommended.** Without one it can't tell how hard the AC is working, which limits what it can learn (see below).
+- **A power meter on the AC circuit, strongly recommended.** Without one it can't tell whether a head is actually running, which limits what it can learn (see below).
 
 ### Shared inputs
 
@@ -278,7 +294,7 @@ Check them, then fill in the rest. A field is left empty when the Energy dashboa
 | **Solar (PV) power sensor** | Inverter PV output. | Logged only, for future use. PV output is deliberately *not* used to measure sunshine: when a full battery curtails solar, the PV figure drops even though the sun is still out. | Nothing changes. |
 | **Battery state of charge** | Battery SoC in %. | Curtailment detection. A full battery (≥ 98%), a feed-in price at or below zero, and the grid near zero together mean solar is being thrown away, so the AC is free. | It can't recognise curtailment, but it still notices negative feed-in while exporting. |
 | **Battery charging power** / **discharging power** | Two sensors, both positive, in W or kW. A single signed sensor (positive when discharging, like the Energy dashboard's) can go in *discharging power* alone. | When the grid is near zero, tells it whether solar is charging the battery or the battery is supplying the house. Either way the AC is using stored energy, valued at the best upcoming feed-in price. | That situation is treated as importing. |
-| **AC power sensor** | Power of the whole split system, outdoor unit included, e.g. a clamp meter on the AC circuit. | How hard the AC is working, which drives most of the learning: the heating/cooling effect in the thermal model, whether a head is actually running (for the setpoint correction), and the expected heating rate (for pre-heat timing). | The thermal model only learns while all heads are off. The setpoint correction never learns. Pre-heat timing uses a default rate. |
+| **AC power sensor** | Power of the whole split system, outdoor unit included, e.g. a clamp meter on the AC circuit. | Whether a head is actually running, which drives most of the learning (the thermal model and the setpoint correction), and the power it draws (for the savings estimate). | The thermal model only learns while all heads are off. The setpoint correction never learns. Pre-heat timing uses a default rate. |
 | **Import (general) price** | Your current import price in $/kWh, e.g. Amber's *General Price*. | The price of a kWh when importing. | Shown as unknown. |
 | **Feed-in price** | Your current feed-in price in $/kWh, **positive when you are paid**, e.g. Amber's *Feed In Price*. | What exporting a kWh earns instead. A price at or below zero means energy is free to use. | It can't recognise free energy from prices. |
 | **Feed-in price forecast** | A sensor with a `forecasts` attribute listing `start_time` and `per_kwh`, e.g. Amber's *Feed In Forecast*. | Values stored battery energy at the best feed-in price in the next 12 h, less 10% round-trip losses. | A flat 15c/kWh is assumed. |
@@ -312,7 +328,7 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 | Dry on / off | 65% / 58% | Humidity hysteresis for auto-dry. |
 | Soak shift | 1.5° | On free energy, how much further toward the cool (or warm) side of the band to pre-condition. |
 | Nudge duration | 3 h | Default length of the warmer/cooler buttons and of the nudge action when no duration is given. |
-| AC standby power | 60 W | Below this the compressor counts as off. Set it a little above what your AC meter reads when every head is off. |
+| AC standby power | measured | What the AC draws with every head off. A head counts as running when the AC draws more than 50 W above it. Left empty, it is measured while every head is off; the model report's AC strength card shows the value. Set it only if that value is wrong. |
 | Pause after someone changes a head by hand | 2 h | How long Active control backs off after a mode or setpoint change it didn't make. |
 
 ### Changing things later
@@ -332,8 +348,8 @@ Upgrading from 0.1.3 or earlier moves your zones into this layout automatically.
 ### After setup
 
 - Watch `sensor.ac_optimiser_decision`. Its attributes show each zone's plan, the reasons, and whether the proposal matches what the AC is actually doing.
-- The thermal model needs about 3 days of data before its predictions are trusted. Until then, *in 3 h without AC* shows `confident: false` and hold-off is disabled.
-- The setpoint correction learns only while a head holds a fixed setpoint for 45+ minutes with the compressor running. If your current automations keep changing setpoints, it learns slowly.
+- The thermal model needs at least a day of data, and must predict clearly better than assuming no change, before its predictions are trusted. Learning from HA's history at setup can cover that. Until then, *in 3 h without AC* shows `confident: false` and hold-off is disabled.
+- The setpoint correction learns only while a head holds a fixed setpoint for 45+ minutes with the compressor running, and the head's own reading is within 1 °C of its setpoint. If your current automations keep changing setpoints, it learns slowly.
 
 ## Offline replay / backtest
 
@@ -366,5 +382,4 @@ The replay uses the actual outdoor temperatures and feed-in prices that followed
 ## Roadmap
 
 - **Estimated savings under control:** a baseline for what the previous setup would have used, so savings can be measured while the optimiser is in control.
-- **Learn from history on first start**, so a new install doesn't wait about 3 days for a confident model.
 - **v0.3, planner:** a 24 h forecast and price planner (dynamic programming over both rooms, sharing one mode). It decides when to pre-condition based on cost, not just to meet a schedule.

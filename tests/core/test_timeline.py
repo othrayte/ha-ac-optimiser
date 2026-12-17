@@ -214,3 +214,17 @@ def test_prediction_holds_off_when_the_real_decision_does():
     pred = eng.predict_ahead(s, {"lr": SCHEDULE, "bed": SCHEDULE}, control="active", decision=res.decision)
     assert "m" not in pred["zones"]["lr"][0]
     assert pred["zones"]["lr"][0].get("ho") == 1
+
+
+def test_prediction_draws_the_confident_zone_while_another_is_still_learning():
+    eng = _engine()
+    eng.models["bed"].thermal.model.samples, eng.models["bed"].thermal.model.trusted = 10, False
+    pred = eng.predict_ahead(_cold(), {"lr": SCHEDULE, "bed": SCHEDULE}, control="active")
+    assert pred["zones"]["lr"][5]["T"] > 17.0
+    assert all("T" not in p for p in pred["zones"]["bed"])
+
+
+def test_nudge_in_a_point_is_capped_like_the_band():
+    nudges = [Nudge(delta=2, expires=at(13)), Nudge(delta=3, expires=at(13))]
+    out = bands_for("lr", SCHEDULE, at(12), ComfortSettings(ideal=21), occupied=False, arriving=False, nudges=nudges)
+    assert out["n"] == 3 and out["b"] == [19.0, 29.0]

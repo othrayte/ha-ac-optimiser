@@ -14,12 +14,13 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import inputs
+from . import inputs, long_term
 from .const import (
     CONF_ARRIVING,
     CONF_CLIMATE,
@@ -51,9 +52,12 @@ from .const import (
 from .core.comfort import ComfortSettings
 from .core.control import Command, Controller, ControlSettings, HeadNow, Want
 from .core.decision import DecisionSettings
-from .core.engine import CycleResult, Engine, EngineSettings
+from .core.engine import RELEARN_DAYS, CycleResult, Engine, EngineSettings
+from .core.history import fill_from
+from .core.hourly import HOUR
 from .core.timeline import Timeline, bands_for, plan_fields, sample_points, seed_from_samples, system_point, zone_point
 from .core.types import Snapshot, WeatherPoint
+from .recorded import async_recorded_rows as recorded_rows
 
 _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
@@ -79,6 +83,9 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self.card_point: dict[str, Any] | None = None  # this cycle's timeline points
         self.prediction: dict[str, Any] | None = None
         self._models_all: dict[str, Any] = {}
+        self.hours_next: float | None = None  # where the next run of the hourly statistics starts (unix seconds)
+        self.hours_zones: list[str] | None = None  # the zones it was written for
+        self._hours_lock = asyncio.Lock()
         self._forecast: list[WeatherPoint] = []
         self._forecast_raw: list[dict[str, Any]] = []
         self._forecast_at: datetime | None = None
@@ -96,7 +103,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             zone_names={z[CONF_ZONE_ID]: z.get(CONF_ZONE_NAME) or z[CONF_ZONE_ID] for z in self.zone_cfgs},
             latitude=self.hass.config.latitude,
             longitude=self.hass.config.longitude,
-            standby_w=float(opts[OPT_AC_STANDBY_W]),
+            standby_w=None if opts.get(OPT_AC_STANDBY_W) in (None, "") else float(opts[OPT_AC_STANDBY_W]),
             comfort=ComfortSettings(
                 default_low=float(opts[OPT_DEFAULT_LOW]),
                 default_high=float(opts[OPT_DEFAULT_HIGH]),
@@ -124,6 +131,8 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         self.engine.load_models(by_zone)
         state = await self._state_store.async_load() or {}
         self.engine.load_state(state)
+        self.hours_next = state.get("hours_next") if isinstance(state.get("hours_next"), (int, float)) else None
+        self.hours_zones = state.get("hours_zones") if isinstance(state.get("hours_zones"), list) else None
         self.controller = Controller.from_dict(state.get("control"))
         self.engine.in_control = self.controller.enabled
         self.timeline = Timeline.from_dict(await self._timeline_store.async_load())
@@ -135,6 +144,68 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
             except Exception:  # history is only for the cards
                 _LOGGER.debug("Could not rebuild the timeline from the sample log", exc_info=True)
 
+    async def async_relearn(self) -> None:
+        """Learn new zones, or models learned by another version, again from past inputs: what HA's
+        recorder holds, and the sample log for the time before that. Runs in the background; cycles
+        carry on meanwhile."""
+        stale = set(self.engine.stale)
+        if not stale:
+            return
+        try:
+            now = dt_util.now()
+            older, recorded = await self.async_past_rows(now - timedelta(days=RELEARN_DAYS), now)
+            relearned = await self.hass.async_add_executor_job(self.engine.relearn, older + recorded, stale)
+        except Exception:  # keep what was loaded
+            _LOGGER.warning("Could not relearn from past data", exc_info=True)
+            return
+        if not relearned.rows:  # nothing to learn from: keep what was loaded, and try again next start
+            return
+        self.engine.adopt(relearned)
+        _LOGGER.info(
+            "Learned %s from past data: %d cycles from the recorder, %d older ones from the sample log",
+            ", ".join(sorted(stale)), len(recorded), len(older),
+        )
+        self.schedule_save()
+
+    async def async_past_rows(self, start: datetime, end: datetime) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Past inputs from ``start`` to ``end`` as sample-log rows: the sample log's rows from before
+        the recorder's first, and the recorder's rows with any gaps filled from the sample log."""
+        decision = self.own_entity("decision")
+        recorded = await recorded_rows(self.hass, self.cfg, self.zone_cfgs, start, end, [decision] if decision else None)
+        logged = await self.hass.async_add_executor_job(self._recent_samples, start, end)
+        if not recorded:
+            return logged, []
+        first = recorded[0]["time"]
+        older = [r for r in logged if datetime.fromisoformat(r["time"]) < datetime.fromisoformat(first)]
+        return older, await self.hass.async_add_executor_job(fill_from, recorded, logged)
+
+    def own_entity(self, key: str) -> str | None:
+        """The entity id of one of this entry's sensors (``decision``, ``control_status``), if registered."""
+        return er.async_get(self.hass).async_get_entity_id("sensor", DOMAIN, f"{self.config_entry.entry_id}_{key}")
+
+    async def async_write_hours(self) -> None:
+        """Write the hourly statistics for every whole hour not yet written (see ``long_term``)."""
+        async with self._hours_lock:
+            try:
+                zones = sorted(self.engine.zone_ids)
+                since = self.hours_next if self.hours_zones == zones else None  # a new room: back-fill it too
+                if since is None and self.hours_zones is None:
+                    last = await long_term.async_last_hour(self.hass, zones)
+                    since = None if last is None else last + HOUR
+                # The last hour again too: the recorder may have had more of it since.
+                done = await long_term.async_write_hours(self, None if since is None else since - HOUR)
+            except Exception:  # the statistics must never break the optimiser
+                _LOGGER.warning("Could not write the hourly statistics", exc_info=True)
+                return
+            if done is not None and (done != self.hours_next or zones != self.hours_zones):
+                self.hours_next, self.hours_zones = done, zones
+                self.schedule_save()
+
+    async def async_start_background(self) -> None:
+        """After setup: learn again from past data if needed, then catch up the hourly statistics."""
+        await self.async_relearn()
+        await self.async_write_hours()
+
     def _models_to_save(self) -> dict[str, Any]:
         out = dict(self._models_all)
         models = self.engine.models_dict()
@@ -144,12 +215,29 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         return out
 
     def _state_to_save(self) -> dict[str, Any]:
-        return {**self.engine.state_dict(), "control": self.controller.as_dict()}
+        return {**self.engine.state_dict(), "control": self.controller.as_dict(), "hours_next": self.hours_next, "hours_zones": self.hours_zones}
 
     def schedule_save(self) -> None:
         self._models_store.async_delay_save(self._models_to_save, 60)
         self._state_store.async_delay_save(self._state_to_save, 10)
         self._timeline_store.async_delay_save(self.timeline.as_dict, 120)
+
+    def _recent_samples(self, start: datetime, end: datetime) -> list[dict[str, str]]:
+        """The sample log's rows from ``start`` up to ``end``, oldest first. Runs in an executor."""
+        rows: list[dict[str, str]] = []
+        month = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        while month <= end:
+            path = os.path.join(self.log_dir, f"samples-{month.strftime('%Y-%m')}.csv")
+            if os.path.exists(path):
+                with open(path, newline="", encoding="utf-8") as fh:
+                    for row in csv.DictReader(fh):
+                        try:
+                            if start <= datetime.fromisoformat(row["time"]) < end:
+                                rows.append(row)
+                        except (KeyError, TypeError, ValueError):
+                            continue
+            month = (month + timedelta(days=32)).replace(day=1)
+        return rows
 
     def _seed_timeline(self, now: datetime) -> Timeline:
         rows: list[dict[str, str]] = []
@@ -298,8 +386,12 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         os.makedirs(self.log_dir, exist_ok=True)
         path = os.path.join(self.log_dir, f"samples-{row['time'][:7]}.csv")
         new = not os.path.exists(path)
+        fields = list(row.keys())
+        if not new:  # keep to the file's own header, so a new column can't shift the rows under it
+            with open(path, newline="", encoding="utf-8") as fh:
+                fields = next(csv.reader(fh), None) or fields
         with open(path, "a", newline="", encoding="utf-8") as fh:
-            writer = csv.DictWriter(fh, fieldnames=list(row.keys()), extrasaction="ignore")
+            writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
             if new:
                 writer.writeheader()
             writer.writerow(row)

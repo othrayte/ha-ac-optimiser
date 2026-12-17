@@ -111,10 +111,17 @@ def next_schedule_change(
     step = timedelta(minutes=5)
     t = when.replace(second=0, microsecond=0) + step
     end = when + horizon
+    def changed(at: datetime) -> bool:
+        blk = scheduled_block(schedule, at)
+        return (blk or {}).get("data") != (current or {}).get("data") or (blk is None) != (current is None)
+
     while t <= end:
-        blk = scheduled_block(schedule, t)
-        if (blk or {}).get("data") != (current or {}).get("data") or (blk is None) != (current is None):
-            return t
+        if changed(t):
+            # to the minute: blocks start on whole minutes, the 5-minute steps don't
+            m = t - step + timedelta(minutes=1)
+            while m < t and not changed(m):
+                m += timedelta(minutes=1)
+            return m
         t += step
     return None
 

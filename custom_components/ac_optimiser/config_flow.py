@@ -244,7 +244,8 @@ class OptionsFlowHandler(OptionsFlow):
                 vol.Required(OPT_DRY_OFF, default=current[OPT_DRY_OFF]): _num(30, 85, 1, "%"),
                 vol.Required(OPT_SOAK_SHIFT, default=current[OPT_SOAK_SHIFT]): _num(0, 4, 0.5, "°C"),
                 vol.Required(OPT_NUDGE_HOURS, default=current[OPT_NUDGE_HOURS]): _num(0.5, 12, 0.5, "h"),
-                vol.Required(OPT_AC_STANDBY_W, default=current[OPT_AC_STANDBY_W]): _num(0, 500, 5, "W"),
+                # Empty: measured from the AC's power while every head is off.
+                vol.Optional(OPT_AC_STANDBY_W, description={"suggested_value": current.get(OPT_AC_STANDBY_W)}): _num(0, 500, 1, "W"),
                 vol.Required(OPT_MANUAL_PAUSE_H, default=current[OPT_MANUAL_PAUSE_H]): _num(0.25, 24, 0.25, "h"),
             }
         )

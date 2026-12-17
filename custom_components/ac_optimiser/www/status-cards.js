@@ -355,6 +355,113 @@ const CSS = `
   .sw[aria-checked="true"] .knob { left: 50%; }
 `;
 
+// Older times, from the hourly statistics (before the recorder's full detail): each hour's mean temperature with its
+// range as a ribbon, and the edges in force. An edge is level where it held all hour. Where it changed once, from the
+// hour before's level to the hour after's, the hour's mean says when, so the step lands then; any other change in an
+// hour is a slope across it. Each edge is strong, with its fade, for the share of the hour its mode ran; drying tints
+// the band by its share. h: { t, T: [min, mean, max], lo, hi (likewise), heat, cool, dry (0..1) }.
+function hourlyLayer({ hours, X, Y, until, uid }) {
+  if (!hours.length) return "";
+  const H1 = 3600, share = (h, k) => Math.min(1, h?.[k] || 0);
+  const byHour = new Map(hours.map((h) => [h.t, h]));
+  const at = (t) => byHour.get(Math.floor(t / H1) * H1);
+  const near = (q, z) => q != null && Math.abs(q - z) < 0.05;
+  const edgePts = (k) => { // runs of points, broken where an hour has no edge
+    const segs = [];
+    let pts = [];
+    const lvl = (h) => {
+      if (!h?.[k]) return null;
+      const [mn, mean, mx] = h[k], span = mx - mn;
+      if (span < 0.05) return mean;
+      if (mean - mn <= 0.035 * span) return mn; // all but a couple of minutes: a blip the hour can't place
+      if (mx - mean <= 0.035 * span) return mx;
+      return null;
+    };
+    hours.forEach((h, i) => {
+      if (!h[k] || hours[i - 1]?.t !== h.t - H1) {
+        if (pts.length) segs.push(pts);
+        pts = [];
+      }
+      if (!h[k]) return;
+      const x0 = X(h.t), x1 = X(h.t + H1), [mn, mean, mx] = h[k], L = lvl(h);
+      if (L != null) return void pts.push([x0, L], [x1, L]);
+      const p = pts.length ? pts[pts.length - 1][1] : null;
+      const nx = hours[i + 1]?.t === h.t + H1 ? lvl(hours[i + 1]) : null;
+      const other = (q) => (near(q, mn) ? mx : near(q, mx) ? mn : null);
+      const to = p != null ? other(p) : null;
+      if (to != null && near(nx, to)) {
+        const tc = Math.min(x1, Math.max(x0, x0 + ((mean - to) / (p - to)) * (x1 - x0)));
+        pts.push([x0, p], [tc, p], [tc, to], [x1, to]);
+      } else pts.push([x0, p ?? mean], [x1, nx ?? mean]);
+    });
+    if (pts.length) segs.push(pts);
+    return segs;
+  };
+  const tOf = (x) => hours[0].t + ((x - X(hours[0].t)) / (X(hours[0].t + H1) - X(hours[0].t))) * H1;
+  let s = "";
+  const hiPts = edgePts("hi"), loPts = edgePts("lo");
+  const valueAt = (segs, x) => {
+    for (const pts of segs)
+      for (let j = pts.length - 1; j > 0; j--) {
+        const [x0, v0] = pts[j - 1], [x1, v1] = pts[j];
+        if (x >= x0 && x <= x1 && x1 > x0) return v0 + ((x - x0) / (x1 - x0)) * (v1 - v0);
+      }
+    return null;
+  };
+  for (const h of hours) {
+    const dry = share(h, "dry");
+    if (dry <= 0.02) continue;
+    const x0 = X(h.t), x1 = X(h.t + H1), xs = [];
+    for (let x = x0; x < x1; x += 2) xs.push(x);
+    xs.push(x1);
+    const up = xs.map((x) => [x, valueAt(hiPts, x)]).filter((q) => q[1] != null);
+    const dn = xs.map((x) => [x, valueAt(loPts, x)]).filter((q) => q[1] != null).reverse();
+    if (up.length && dn.length)
+      s += `<path d="M${[...up, ...dn].map(([x, v]) => `${x.toFixed(1)} ${Y(v).toFixed(1)}`).join("L")}z" fill="${COL.dry}" fill-opacity="${(0.18 * Math.min(1, dry / 0.5)).toFixed(3)}"/>`;
+  }
+  const drawEdge = (segs, col, mode, up) => {
+    for (const pts of segs) for (let j = 1; j < pts.length; j++) {
+      const [x0, v0] = pts[j - 1], [x1, v1] = pts[j], y0 = Y(v0), y1 = Y(v1);
+      if (x1 - x0 < 0.5) { // a step: strong when the mode ran on both sides of it
+        if (Math.abs(y0 - y1) < 0.5) continue;
+        const on = Math.min(share(at(tOf(x0) - 60), mode), share(at(tOf(x0) + 60), mode));
+        s += `<path d="M${x0} ${y0}V${y1}" stroke="${col}" stroke-width="2" opacity="${(0.35 + 0.65 * on).toFixed(2)}"/>`;
+        continue;
+      }
+      const on = share(at(tOf((x0 + x1) / 2)), mode);
+      if (on > 0.02) {
+        const f = up ? -FADE : FADE;
+        s += `<path d="M${x0} ${y0}L${x1} ${y1}L${x1} ${y1 + f}L${x0} ${y0 + f}z" fill="url(#${uid}${up ? "fc" : "fh"})" opacity="${on.toFixed(2)}" pointer-events="none"/>`;
+      }
+      s += `<path d="M${x0} ${y0}L${x1} ${y1}" stroke="${col}" stroke-width="2" fill="none" opacity="${(0.35 + 0.65 * on).toFixed(2)}"/>`;
+    }
+  };
+  drawEdge(hiPts, COL.cool, "cool", true);
+  drawEdge(loPts, COL.heat, "heat", false);
+  // the temperature: each hour's range as a ribbon, its mean as the line (broken where an hour is missing)
+  let run = [];
+  const flush = () => {
+    if (run.length > 1) {
+      const pt = ([t, v], i) => `${X(t).toFixed(1)} ${Y(v).toFixed(1)}`;
+      s += `<path d="M${run.map(([t, T]) => pt([t, T[2]])).join("L")}L${run.slice().reverse().map(([t, T]) => pt([t, T[0]])).join("L")}z" fill="var(--primary-text-color)" opacity=".14" pointer-events="none"/>`;
+      s += `<path d="M${run.map(([t, T]) => pt([t, T[1]])).join("L")}" fill="none" stroke="var(--primary-text-color)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    run = [];
+  };
+  hours.forEach((h, i) => {
+    if (!h.T || (i && h.t - hours[i - 1].t > H1)) flush();
+    if (h.T) run.push([h.t + H1 / 2, h.T]);
+  });
+  flush();
+  // one tooltip per hour
+  for (const h of hours) {
+    const ran = [["heat", "Heating"], ["cool", "Cooling"], ["dry", "Drying"]].filter(([k]) => share(h, k) > 0.02).map(([k, w]) => `${w} ${Math.round(share(h, k) * 60)} min`);
+    const tip = [h.T ? `Hourly: ${deg(h.T[1])} (${num(h.T[0])}–${deg(h.T[2])})` : "", ...ran].filter(Boolean).join(", ");
+    if (tip) s += `<rect x="${X(h.t)}" y="0" width="${X(h.t + H1) - X(h.t)}" height="100%" fill="transparent" data-tip="${esc(tip)}"/>`;
+  }
+  return `<clipPath id="${uid}hc"><rect x="-1" y="-50" width="${Math.max(0, X(until) + 1)}" height="1000"/></clipPath><g clip-path="url(#${uid}hc)">${s}</g>`;
+}
+
 // The room graph: the band and what moved it, the temperature, the natural change and the prediction.
 // o: { d, zone, now, a, b, W, TOP, H, uid, f (°F), labels (the values of the edges in force), natural (false: no
 // natural change line) }.
@@ -386,8 +493,12 @@ function roomGraph(o) {
     }
     const last = hist[hist.length - 1];
 
+    // Older hours (the hourly statistics), up to where the full detail starts.
+    const detailFrom = hist[0]?.t ?? now;
+    const hours = (zone.hours || []).filter((h) => h.t + 3600 > a && h.t < detailFrom);
     // Scale to the home band (nudged); a widened band is clipped at the graph's edges.
     const temps = hist.filter((p) => p.t >= a && p.T != null).map((p) => p.T)
+      .concat(hours.flatMap((h) => [...(h.T ? [h.T[0], h.T[2]] : []), ...(h.lo ? [h.lo[1]] : []), ...(h.hi ? [h.hi[1]] : [])]))
       .concat(pred.filter((p) => p.T != null).map((p) => p.T), naturalPts.map((p) => p[1]));
     const vals = temps.concat(segs.flatMap(({ p }) => {
       const home = p.h || p.b, n = p.n || 0;
@@ -404,12 +515,13 @@ function roomGraph(o) {
       <mask id="${uid}mu" maskContentUnits="objectBoundingBox"><rect width="1" height="1" fill="url(#${uid}gu)"/></mask>
       <mask id="${uid}md" maskContentUnits="objectBoundingBox"><rect width="1" height="1" fill="url(#${uid}gd)"/></mask>
       ${stripes(`${uid}aw`, "rgba(var(--rgb-primary-text-color, 33, 33, 33), .10)")}</defs>`;
+    s += hourlyLayer({ hours, X, Y, until: detailFrom, uid });
 
     // Band drawing (agreed design):
     //  - Striped: the band was loosened (nobody home, the loose side of a nudge).
     //  - Tinted, with the act's icon: an act tightened an edge (free energy, pre-conditioning, a nudge, arriving soon,
     //    a manual change). The tint shows only while that side's mode runs; the icon stays. A thin dashed line in the
-    //    side's colour marks where the edge would have been.
+    //    side's colour marks where the edge would be from the schedule and presence alone (the base), steps included.
     //  - The edge in force is the 2 px line: strong with its fade while that mode runs, faint otherwise.
     //  - A striped fade: the room wanted heating or cooling that didn't run (waiting, lockout, control off, paused).
     const SIZE = 18, regions = [], labs = [];
@@ -419,7 +531,7 @@ function roomGraph(o) {
       else regions.push({ key, x, w, cy, ic, c, t });
     };
     const P = 6 * Math.SQRT2; // dashes in phase with the 45° stripes, so the two don't moiré
-    let prevTop = null, prevBot = null;
+    let prevTop = null, prevBot = null, prevBase = null, prevEnd = null;
     // How long each side's mode has been running up to the start of a segment, and keeps running from it.
     // A step in an edge is drawn strong only when the mode runs for at least STEADY on both sides of it.
     const STEADY = 600;
@@ -437,6 +549,8 @@ function roomGraph(o) {
       if (w <= 0) continue;
       const mode = shown(p, c), cool = mode === "cool", heat = mode === "heat";
       const B = p.b, home = p.h || p.b, n = p.n || 0, N = [home[0] + n, home[1] + n];
+      // The base: the band from the schedule and presence alone (no nudge, no act). Arriving counts as away.
+      const base = p.pr === "away" ? [B[0] - n, B[1] - n] : p.pr === "arriving" && p.aw ? p.aw : home;
       const area = (v1, v2) => [Y(Math.max(v1, v2)), Math.abs(Y(v1) - Y(v2))];
       const tipAttr = (t) => (t ? ` data-tip="${esc(t)}"` : "");
       const hatch = (v1, v2, t) => {
@@ -451,7 +565,11 @@ function roomGraph(o) {
       const tint = (v1, v2, col, ic, t, side, edge, filled = true) => {
         const [y, hh] = area(v1, v2);
         s += `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${col}" fill-opacity="${filled ? 0.18 : 0}"${tipAttr(t)}/>`;
-        const fits = hh >= SIZE + 4, cy = fits ? y + hh / 2 : side === "top" ? Y(edge) - 4 - SIZE / 2 : Y(edge) + 4 + SIZE / 2;
+        if (hh < 0.5 && (edge < lo || edge > hi)) return; // all of it beyond the graph's edge: no icon under the axis
+        // Too thin for the icon: beside the edge, outside the band, or inside it when that would leave the graph.
+        const fits = hh >= SIZE + 4, out = side === "top" ? Y(edge) - 4 - SIZE / 2 : Y(edge) + 4 + SIZE / 2;
+        const inside = side === "top" ? Y(edge) + 4 + SIZE / 2 : Y(edge) - 4 - SIZE / 2;
+        const cy = fits ? y + hh / 2 : out - SIZE / 2 < 0 || out + SIZE / 2 > H ? inside : out;
         addRegion(`${ic}|${Math.round(cy)}`, x, w, cy, ic, col, t);
       };
 
@@ -468,30 +586,34 @@ function roomGraph(o) {
         const nearTop = p.T != null ? p.T >= (B[0] + B[1]) / 2 : true;
         if (cool || (!heat && nearTop)) tint(B[1], aw[1], COL.cool, MDI.homeImport, `Arriving soon: ${deg(B[1])}`, "top", B[1], cool);
         else tint(aw[0], B[0], COL.heat, MDI.homeImport, `Arriving soon: ${deg(B[0])}`, "bot", B[0], heat);
-        dash(aw[1], COL.cool);
-        dash(aw[0], COL.heat);
       }
-      // a nudge tightens one side (tinted, arrow) and loosens the other (striped)
+      // a nudge tightens one side (tinted, arrow) and loosens the other (striped); away, it moves the away band
+      const from = p.pr === "away" ? base : home;
       if (n < 0) {
-        tint(N[1], home[1], COL.cool, MDI.arrowDown, `Nudged cooler: ${deg(N[1])}`, "top", N[1], cool);
+        tint(B[1], from[1], COL.cool, MDI.arrowDown, `Nudged cooler: ${deg(B[1])}`, "top", B[1], cool);
         hatch(N[0], home[0], `Nudged cooler: ${deg(N[0])}`);
-        dash(home[1], COL.cool);
       } else if (n > 0) {
-        tint(home[0], N[0], COL.heat, MDI.arrowUp, `Nudged warmer: ${deg(N[0])}`, "bot", N[0], heat);
+        tint(from[0], B[0], COL.heat, MDI.arrowUp, `Nudged warmer: ${deg(B[0])}`, "bot", B[0], heat);
         hatch(home[1], N[1], `Nudged warmer: ${deg(N[1])}`);
-        dash(home[0], COL.heat);
       }
       // an act moved where heating or cooling starts: free energy or pre-conditioning
       if (p.e) {
         const pre = p.a === "pre", ic = pre ? MDI.clockFast : MDI.lightning;
         if (p.e[1] < top - 0.01) {
           tint(p.e[1], top, COL.cool, ic, `${pre ? "Pre-cooling" : "Free energy"}: ${deg(p.e[1])}`, "top", p.e[1], cool);
-          dash(top, COL.cool);
           top = p.e[1];
         }
         if (p.e[0] > bot + 0.01) {
           tint(bot, p.e[0], COL.heat, ic, `${pre ? "Pre-heating" : "Free energy"}: ${deg(p.e[0])}`, "bot", p.e[0], heat);
-          dash(bot, COL.heat);
+          bot = p.e[0];
+        }
+        // pre-conditioning for the next band moves the far edge out to that band's (striped, loosened)
+        if (pre && p.e[1] > top + 0.01) {
+          hatch(top, p.e[1], `Pre-heating: ${deg(p.e[1])}`);
+          top = p.e[1];
+        }
+        if (pre && p.e[0] < bot - 0.01) {
+          hatch(p.e[0], bot, `Pre-cooling: ${deg(p.e[0])}`);
           bot = p.e[0];
         }
       }
@@ -503,14 +625,12 @@ function roomGraph(o) {
         if (cool) {
           if (manual < top) {
             tint(manual, top, COL.cool, MDI.thermostat, t, "top", manual);
-            dash(top, COL.cool);
           } else hatch(top, manual, t);
           top = manual;
           dashBot = true;
         } else if (heat) {
           if (manual > bot) {
             tint(bot, manual, COL.heat, MDI.thermostat, t, "bot", manual);
-            dash(bot, COL.heat);
           } else hatch(manual, bot, t);
           bot = manual;
           dashTop = true;
@@ -529,6 +649,20 @@ function roomGraph(o) {
         s += `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${COL.dry}" fill-opacity=".14" data-tip="Drying"/>`;
         addRegion(`dry|${Math.round(y + hh / 2)}`, x, w, y + hh / 2, MDI.waterPercent, COL.dry, "Drying");
       }
+      // The base, dashed, where an act holds the edge in force tighter than it; a step in the base is dashed too
+      // wherever either side of it is dashed (an act starting with a schedule change, a schedule change ending one).
+      // (not where both are beyond the graph's edge)
+      const tight = [bot > base[0] + 0.01 && Y(base[0]) - Y(bot) > 0.5, top < base[1] - 0.01 && Y(top) - Y(base[1]) > 0.5];
+      const joined = prevEnd != null && Math.abs(X(prevEnd) - x) < 0.5;
+      [[0, COL.heat], [1, COL.cool]].forEach(([k, col]) => {
+        if (tight[k]) dash(base[k], col);
+        if (joined && (tight[k] || prevBase.tight[k]) && Math.abs(Y(prevBase.v[k]) - Y(base[k])) > 0.5) {
+          const y0 = Math.min(Y(prevBase.v[k]), Y(base[k])), y1 = Math.max(Y(prevBase.v[k]), Y(base[k])), off = (((x + y0) % P) + P) % P;
+          s += `<path d="M${x} ${y0}V${y1}" stroke="${col}" stroke-width="1" stroke-dasharray="${P / 2} ${P / 2}" stroke-dashoffset="${off}" opacity=".8"/>`;
+        }
+      });
+      prevBase = { v: base, tight };
+      prevEnd = g.b;
       // fades and the edges in force
       if (cool) s += `<rect x="${x}" y="${Y(top) - FADE}" width="${w}" height="${FADE}" fill="url(#${uid}fc)" pointer-events="none"/>`;
       if (heat) s += `<rect x="${x}" y="${Y(bot)}" width="${w}" height="${FADE}" fill="url(#${uid}fh)" pointer-events="none"/>`;
@@ -1082,7 +1216,7 @@ class StatusCard extends HTMLElement {
   // The dialog's data: the timeline with the older times loaded so far in front of it.
   _withOlder(d) {
     const o = this._older;
-    if (!d || !o?.system.length) return d;
+    if (!d || (!o?.system.length && !Object.keys(o?.hours || {}).length)) return d;
     const before = (pts, older) => {
       const t0 = pts[0]?.t ?? Infinity;
       return older.filter((p) => p.t < t0).concat(pts);
@@ -1090,15 +1224,16 @@ class StatusCard extends HTMLElement {
     return {
       ...d,
       system: { ...d.system, history: before(d.system.history, o.system) },
-      zones: d.zones.map((z) => ({ ...z, history: before(z.history, o.zones[z.id] || []) })),
+      zones: d.zones.map((z) => ({ ...z, history: before(z.history, o.zones[z.id] || []), hours: o.hours[z.id] || [] })),
     };
   }
 
-  // Older times for the dialog, a day at a time as it scrolls back: recorded by HA, then the sample log.
+  // Older times for the dialog, a day at a time as it scrolls back: recorded by HA, then a room's hourly statistics
+  // (or the sample log).
   async _loadOlder() {
     const hass = this._hass, d = this._data;
     if (!hass || !d) return;
-    const o = (this._older ||= { system: [], zones: {}, from: d.system.history[0]?.t ?? d.now, done: false, busy: false });
+    const o = (this._older ||= { system: [], zones: {}, hours: {}, from: d.system.history[0]?.t ?? d.now, done: false, busy: false });
     if (o.busy || o.done) return;
     o.busy = true;
     const start = o.from - 24 * 3600;
@@ -1107,6 +1242,7 @@ class StatusCard extends HTMLElement {
       if (this._older !== o) return; // closed or another entity meanwhile
       o.system = r.system.concat(o.system);
       for (const [zid, pts] of Object.entries(r.zones || {})) o.zones[zid] = pts.concat(o.zones[zid] || []);
+      for (const [zid, hrs] of Object.entries(r.hours || {})) o.hours[zid] = hrs.concat(o.hours[zid] || []);
       o.from = start;
       o.done = r.oldest == null || start <= r.oldest || start <= d.now - MAX_BACK;
     } catch (e) {
@@ -1282,7 +1418,7 @@ class RoomCard extends StatusCard {
     if (!zone) return null;
     const unit = hass.config?.unit_system?.temperature || "°C";
     const now = this._now(), b = now + cfg.hours_ahead * 3600, pxPerS = NORMAL_W / (12 * 3600);
-    const a = Math.min(zone.history[0]?.t ?? now, b - viewW / pxPerS);
+    const a = Math.min(zone.hours?.[0]?.t ?? Infinity, zone.history[0]?.t ?? now, b - viewW / pxPerS);
     const W = Math.round((b - a) * pxPerS);
     const g = roomGraph({ d, zone, now, a, b, W, TOP: 26, H: 236, uid: `rd${this._uid}`, f: unit === "°F", labels: true, natural: cfg.show_natural !== false });
     const Hh = g.Hh + 4, mark = nowMark(g.X(now), Hh, W);
