@@ -43,6 +43,7 @@ from .const import (
     OPT_HOME_TOLERANCE,
     OPT_IDEAL,
     OPT_MANUAL_PAUSE_H,
+    OPT_PRICE_SHIFT,
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
     SCHEDULE_REFRESH,
@@ -121,6 +122,7 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
                 dry_on=float(opts[OPT_DRY_ON]),
                 dry_off=float(opts[OPT_DRY_OFF]),
                 soak_shift=float(opts[OPT_SOAK_SHIFT]),
+                price_shift=bool(opts.get(OPT_PRICE_SHIFT, True)),
                 weights=weights,
             ),
         )
@@ -208,8 +210,22 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
 
     async def async_start_background(self) -> None:
         """After setup: learn again from past data if needed, then catch up the hourly statistics."""
+        await self.async_seed_prices()
         await self.async_relearn()
         await self.async_write_hours()
+
+    async def async_seed_prices(self) -> None:
+        """Start the price outlook's hourly mix from the sample log's last two weeks, if it has none yet."""
+        if self.engine.prices.mix:
+            return
+        now = dt_util.now()
+        try:
+            rows = await self.hass.async_add_executor_job(self._recent_samples, now - timedelta(days=14), now)
+        except Exception:  # the outlook learns as it goes anyway
+            _LOGGER.warning("Could not read the sample log for the price outlook", exc_info=True)
+            return
+        if self.engine.prices.seed(rows):
+            self.schedule_save()
 
     def _models_to_save(self) -> dict[str, Any]:
         out = dict(self._models_all)
@@ -364,7 +380,9 @@ class AcOptimiserCoordinator(DataUpdateCoordinator[CycleResult]):
         now = dt_util.now()
         await self._refresh_forecast(now)
         await self._refresh_schedules(now)
-        snap = self.build_snapshot(now)
+        snap = self.engine.despike.clean(self.build_snapshot(now))
+        for zid, value in self.engine.despike.left_out.items():
+            _LOGGER.info("%s read %s°, too far from the last reading to be real: kept the last until another report agrees", zid, value)
         _, _, cloud = inputs.outdoor_now(self.hass, self.cfg)
         result = self.engine.step(snap, self._schedules, cloud)
         await self._act(result, snap, now)

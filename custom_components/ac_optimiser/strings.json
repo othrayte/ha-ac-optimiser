@@ -18,6 +18,7 @@
           "battery_discharge_power": "Battery discharging power",
           "ac_power": "AC power sensor (whole system)",
           "import_price": "Import (general) price sensor",
+          "import_forecast": "Import price forecast sensor (Amber 'forecasts' attribute)",
           "feed_in_price": "Feed-in price sensor (positive = you are paid)",
           "feed_in_forecast": "Feed-in price forecast sensor (Amber 'forecasts' attribute)"
         }
@@ -52,6 +53,7 @@
           "battery_discharge_power": "Battery discharging power",
           "ac_power": "AC power sensor (whole system)",
           "import_price": "Import (general) price sensor",
+          "import_forecast": "Import price forecast sensor (Amber 'forecasts' attribute)",
           "feed_in_price": "Feed-in price sensor (positive = you are paid)",
           "feed_in_forecast": "Feed-in price forecast sensor (Amber 'forecasts' attribute)"
         }
@@ -79,7 +81,8 @@
           "recover": "After leaving the band, recover this far back inside it",
           "dry_on": "Start drying at humidity",
           "dry_off": "Stop drying at humidity",
-          "soak_shift": "Pre-condition this far toward the band edge on free energy",
+          "soak_shift": "Pre-condition this far toward the band edge on free energy (until a room's model is confident)",
+          "price_shift": "Heat or cool at cheaper times when the price outlook clearly makes it worth it",
           "nudge_hours": "Nudge duration",
           "ac_standby_override_w": "AC standby power (below this the compressor is off). Leave empty to measure it while every head is off",
           "manual_pause_hours": "Pause after someone changes a head by hand"

@@ -34,6 +34,7 @@ const MDI = {
   fire: "M17.66 11.2C17.43 10.9 17.15 10.64 16.89 10.38C16.22 9.78 15.46 9.35 14.82 8.72C13.33 7.26 13 4.85 13.95 3C13 3.23 12.17 3.75 11.46 4.32C8.87 6.4 7.85 10.07 9.07 13.22C9.11 13.32 9.15 13.42 9.15 13.55C9.15 13.77 9 13.97 8.8 14.05C8.57 14.15 8.33 14.09 8.14 13.93C8.08 13.88 8.04 13.83 8 13.76C6.87 12.33 6.69 10.28 7.45 8.64C5.78 10 4.87 12.3 5 14.47C5.06 14.97 5.12 15.47 5.29 15.97C5.43 16.57 5.7 17.17 6 17.7C7.08 19.43 8.95 20.67 10.96 20.92C13.1 21.19 15.39 20.8 17.03 19.32C18.86 17.66 19.5 15 18.56 12.72L18.43 12.46C18.22 12 17.66 11.2 17.66 11.2M14.5 17.5C14.22 17.74 13.76 18 13.4 18.1C12.28 18.5 11.16 17.94 10.5 17.28C11.69 17 12.4 16.12 12.61 15.23C12.78 14.43 12.46 13.77 12.33 13C12.21 12.26 12.23 11.63 12.5 10.94C12.69 11.32 12.89 11.7 13.13 12C13.9 13 15.11 13.44 15.37 14.8C15.41 14.94 15.43 15.08 15.43 15.23C15.46 16.05 15.1 16.95 14.5 17.5H14.5Z",
   waterPercent: "M12,3.25C12,3.25 6,10 6,14C6,17.32 8.69,20 12,20A6,6 0 0,0 18,14C18,10 12,3.25 12,3.25M14.47,9.97L15.53,11.03L9.53,17.03L8.47,15.97M9.75,10A1.25,1.25 0 0,1 11,11.25A1.25,1.25 0 0,1 9.75,12.5A1.25,1.25 0 0,1 8.5,11.25A1.25,1.25 0 0,1 9.75,10M14.25,14.5A1.25,1.25 0 0,1 15.5,15.75A1.25,1.25 0 0,1 14.25,17A1.25,1.25 0 0,1 13,15.75A1.25,1.25 0 0,1 14.25,14.5Z",
   lightning: "M11 15H6L13 1V9H18L11 23V15Z",
+  currencyUsd: "M7,15H9C9,16.08 10.37,17 12,17C13.63,17 15,16.08 15,15C15,13.9 13.96,13.5 11.76,12.97C9.64,12.44 7,11.78 7,9C7,7.21 8.47,5.69 10.5,5.18V3H13.5V5.18C15.53,5.69 17,7.21 17,9H15C15,7.92 13.63,7 12,7C10.37,7 9,7.92 9,9C9,10.1 10.04,10.5 12.24,11.03C14.36,11.56 17,12.22 17,15C17,16.79 15.53,18.31 13.5,18.82V21H10.5V18.82C8.47,18.31 7,16.79 7,15Z",
   timerSand: "M6,2V8H6V8L10,12L6,16V16H6V22H18V16H18V16L14,12L18,8V8H18V2H6M16,16.5V20H8V16.5L12,12.5L16,16.5M12,11.5L8,7.5V4H16V7.5L12,11.5Z",
   clockFast: "M15,4A8,8 0 0,1 23,12A8,8 0 0,1 15,20A8,8 0 0,1 7,12A8,8 0 0,1 15,4M15,6A6,6 0 0,0 9,12A6,6 0 0,0 15,18A6,6 0 0,0 21,12A6,6 0 0,0 15,6M14,8H15.5V11.78L17.83,14.11L16.77,15.17L14,12.4V8M2,18A1,1 0 0,1 1,17A1,1 0 0,1 2,16H5.83C6.14,16.71 6.54,17.38 7,18H2M3,13A1,1 0 0,1 2,12A1,1 0 0,1 3,11H5.05L5,12L5.05,13H3M4,8A1,1 0 0,1 3,7A1,1 0 0,1 4,6H7C6.54,6.62 6.14,7.29 5.83,8H4Z",
   eye: "M12,9A3,3 0 0,1 15,12A3,3 0 0,1 12,15A3,3 0 0,1 9,12A3,3 0 0,1 12,9M12,4.5C17,4.5 21.27,7.61 23,12C21.27,16.39 17,19.5 12,19.5C7,19.5 2.73,16.39 1,12C2.73,7.61 7,4.5 12,4.5M3.18,12C4.83,15.36 8.24,17.5 12,17.5C15.76,17.5 19.17,15.36 20.82,12C19.17,8.64 15.76,6.5 12,6.5C8.24,6.5 4.83,8.64 3.18,12Z",
@@ -82,6 +83,7 @@ const COL = {
   free: "var(--green-color, #4caf50)",
   surplus: "var(--state-icon-color, #44739e)",
   pre: "var(--deep-purple-color, #6e41ab)",
+  price: "var(--teal-color, #009688)",
   hold: "rgba(var(--rgb-primary-text-color, 33, 33, 33), .14)",
   track: "rgba(var(--rgb-primary-text-color, 33, 33, 33), .06)",
   faint: "rgba(var(--rgb-primary-text-color, 33, 33, 33), .08)",
@@ -90,7 +92,7 @@ const MODE_ICON = { cool: MDI.snowflake, heat: MDI.fire, dry: MDI.waterPercent, 
 const VERB = { cool: "Cooling", heat: "Heating", dry: "Drying", heat_cool: "Heat/cool", fan_only: "Fan" };
 const VERBING = { cool: "cooling", heat: "heating", dry: "drying" };
 const RUNNING = ["cool", "heat", "dry", "heat_cool", "fan_only"];
-const AC_ICON = { dry: MDI.waterPercent, fan_only: MDI.fan, free: MDI.lightning, pre: MDI.clockFast, hold: MDI.timerSand };
+const AC_ICON = { dry: MDI.waterPercent, fan_only: MDI.fan, free: MDI.lightning, pre: MDI.clockFast, price: MDI.currencyUsd, hold: MDI.timerSand };
 const WAIT = { waiting: (w) => `Waiting to ${w}`, lockout: () => "Lockout", control_off: () => "Active control off", paused: () => "Paused after a manual change" };
 const ENERGY = {
   curtailed: "Free energy: solar curtailed", exporting: "Exporting solar", importing: "Grid import",
@@ -596,15 +598,16 @@ function roomGraph(o) {
         tint(from[0], B[0], COL.heat, MDI.arrowUp, `Nudged warmer: ${deg(B[0])}`, "bot", B[0], heat);
         hatch(home[1], N[1], `Nudged warmer: ${deg(N[1])}`);
       }
-      // an act moved where heating or cooling starts: free energy or pre-conditioning
+      // an act moved where heating or cooling starts: free energy, pre-conditioning or cheaper power
       if (p.e) {
-        const pre = p.a === "pre", ic = pre ? MDI.clockFast : MDI.lightning;
+        const pre = p.a === "pre", price = p.a === "price", ic = pre ? MDI.clockFast : price ? MDI.currencyUsd : MDI.lightning;
+        const why = (verb) => (pre ? `Pre-${verb}` : price ? "Cheaper power" : "Free energy");
         if (p.e[1] < top - 0.01) {
-          tint(p.e[1], top, COL.cool, ic, `${pre ? "Pre-cooling" : "Free energy"}: ${deg(p.e[1])}`, "top", p.e[1], cool);
+          tint(p.e[1], top, COL.cool, ic, `${why("cooling")}: ${deg(p.e[1])}`, "top", p.e[1], cool);
           top = p.e[1];
         }
         if (p.e[0] > bot + 0.01) {
-          tint(bot, p.e[0], COL.heat, ic, `${pre ? "Pre-heating" : "Free energy"}: ${deg(p.e[0])}`, "bot", p.e[0], heat);
+          tint(bot, p.e[0], COL.heat, ic, `${why("heating")}: ${deg(p.e[0])}`, "bot", p.e[0], heat);
           bot = p.e[0];
         }
         // pre-conditioning for the next band moves the far edge out to that band's (striped, loosened)
@@ -776,12 +779,14 @@ function sysState(zones, sp, zps) {
   if (mode === "off") type = zps.some((p) => p?.ho) ? "hold" : null;
   else if (sp.s && (mode === "cool" || mode === "heat")) type = "free";
   else if (running.some((z) => zps[zones.indexOf(z)]?.a === "pre")) type = "pre";
+  else if (running.some((z) => zps[zones.indexOf(z)]?.a === "price")) type = "price";
   else type = mode;
   const who = running.map((z) => z.name);
   let tip = "";
   if (type === "hold") tip = `Holding off: ${join(zones.filter((z, i) => zps[i]?.ho).map((z) => z.name))} will return to the band without AC`;
   else if (type === "free") tip = `${VERB[mode]} ${join(who)} on free energy`;
   else if (type === "pre") tip = `Pre-${VERB[mode].toLowerCase()} ${join(who)}`;
+  else if (type === "price") tip = `${VERB[mode]} ${join(who)}, moved for the power price`;
   else if (type) tip = `${VERB[mode] || mode} ${join(who)}`;
   return { type, tip, mode };
 }

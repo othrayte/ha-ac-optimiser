@@ -17,7 +17,7 @@ Zone point:
     hm, hs  the head's reported mode and setpoint
     w       what the zone wants: "heat" | "cool" | "dry"
     g       where it is aiming while it wants something
-    e, a    [start_low, start_high] and the act that moved them: "free" | "pre"
+    e, a    [start_low, start_high] and the act that moved them: "free" | "pre" | "price"
     d       why a want isn't being served: "waiting" | "lockout" | "control_off" | "paused"
     ho      1 when holding off (the room is expected to return to its band without AC)
 
@@ -167,7 +167,7 @@ Points = tuple[dict[str, Any], dict[str, dict[str, Any]]]  # one cycle: the syst
 
 def edges_in_force(p: dict[str, Any]) -> tuple[float, float] | None:
     """Where heating and cooling start at a zone point, as the room card draws its edges: the band
-    (schedule, presence and nudge), moved by free energy or pre-conditioning."""
+    (schedule, presence and nudge), moved by free energy, pre-conditioning or cheaper power."""
     band = p.get("b")
     if not band:
         return None

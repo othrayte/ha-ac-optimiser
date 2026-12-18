@@ -26,6 +26,7 @@ from .const import (
     CONF_FEED_IN_PRICE,
     CONF_GRID_INVERT,
     CONF_GRID_POWER,
+    CONF_IMPORT_FORECAST,
     CONF_IMPORT_PRICE,
     CONF_PV_POWER,
     CONF_ROOM_HUMIDITY,
@@ -72,6 +73,9 @@ def suggestions_from_energy(hass: HomeAssistant, prefs: dict[str, Any] | None) -
             out[CONF_GRID_INVERT] = False
         if _exists(hass, grid.get("entity_energy_price")):
             out[CONF_IMPORT_PRICE] = grid["entity_energy_price"]
+            forecast = _sibling_forecast(hass, grid["entity_energy_price"])
+            if forecast:
+                out[CONF_IMPORT_FORECAST] = forecast
         if _exists(hass, grid.get("entity_energy_price_export")):
             out[CONF_FEED_IN_PRICE] = grid["entity_energy_price_export"]
             forecast = _sibling_forecast(hass, grid["entity_energy_price_export"])

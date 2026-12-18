@@ -13,10 +13,13 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .comfort import ComfortSettings, Nudge, active_nudges, comfort_band, next_schedule_change, prune_nudges
-from .decision import Decision, DecisionSettings, DecisionState, decide
+from .decision import Decision, DecisionSettings, DecisionState, FreePlanFn, decide
+from .despike import Despike
 from .energy import EnergyContext, EnergySettings, classify
+from .freeplan import FLAT, Step, plan_free, plan_price
 from .heads import AT_SETPOINT, LagModel, SetpointLearner
 from .hourly import Cycle, ZoneCycle
+from .prices import LEAD, PriceOutlook
 from .savings import SavingsTracker
 from .solar import solar_proxy
 from .thermal import MIN_RUNNING, Observation, ThermalLearner, ThermalModel
@@ -32,6 +35,10 @@ AMBIGUOUS_MODES = ("heat_cool", "auto", "fan_only")
 AHEAD = timedelta(hours=6)  # how far the cards' prediction runs
 AHEAD_STEP = timedelta(minutes=10)
 FREE_HOLD = timedelta(hours=1)  # free energy is assumed to last this long; nothing forecasts it
+FREE_STEP = timedelta(minutes=15)  # the free energy planner's simulation step
+FREE_HORIZON = timedelta(hours=24)  # and how far it looks: a stored degree fades over about a day
+FREE_GAP = timedelta(minutes=30)  # a free period resumed within this is the same one (its aims and way are kept)
+PRICE_HOLD = timedelta(hours=4)  # the most a price move is held for in the cards' prediction
 SLOT = timedelta(minutes=5)  # one cycle: a head's running history is kept per slot
 RUN_KEEP = timedelta(minutes=70)
 
@@ -68,7 +75,7 @@ class EngineSettings:
 HEAD_SAMPLES = 60  # per head state
 # Bump whenever what is learned, or how, changes (the thermal model's shape, a learner's gates). Stored models
 # from another version are rebuilt by replaying past inputs through the current code (``Engine.relearn``).
-LEARN_VERSION = 2
+LEARN_VERSION = 3
 RELEARN_DAYS = 30
 STANDBY_KEEP = 288  # AC power readings with every head off: about a day of 5-minute cycles
 STANDBY_DEFAULT_W = 10.0  # until there are readings
@@ -235,6 +242,8 @@ class Twin:
         self.modes: dict[str, str] = {}
         self.runs: dict[str, Runs] = {}
         self.state = DecisionState()
+        self.free_aims: dict[str, tuple[float | None, str | None]] = {}
+        self.price_moves: dict[str, tuple[str, float] | None] = {}
         self.day: date | None = None
         self.last: datetime | None = None
 
@@ -258,6 +267,11 @@ class Engine:
         self.settings = settings
         self.models: dict[str, ZoneModels] = {z: ZoneModels() for z in zone_ids}
         self.state = DecisionState()
+        self.despike = Despike()  # room readings that jump too far, left out (``clean``)
+        self.free_aims: dict[str, tuple[float | None, str | None]] = {}  # zone -> (free energy aim, way) last cycle
+        self.prices = PriceOutlook()  # what a kWh is likely to cost later today
+        self.price_moves: dict[str, tuple[str, float] | None] = {}  # zone -> the price move chosen last cycle
+        self.free_ended: datetime | None = None  # when energy stopped being free
         self.nudges: list[Nudge] = []
         self.savings = SavingsTracker()
         self.twin = Twin()
@@ -290,10 +304,12 @@ class Engine:
         scratch.standby = Standby()  # the rows cover the time the stored readings came from
         seen, stored = self.standby.seen, list(self.standby.samples)
         used = 0
+        despike = Despike()
         for row in rows:
             snap = snapshot_from_sample(row, self.zone_ids)
             if snap is None:
                 continue
+            snap = despike.clean(snap)
             scratch.standby.observe(snap)
             sun = _f(row.get("sun"))
             if sun is None:
@@ -316,11 +332,13 @@ class Engine:
             "savings": self.savings.as_dict(),
             "predictions": {z: p.as_dict() for z, p in self.predictions.items()},
             "standby": self.standby.samples,
+            "prices": self.prices.as_dict(),
         }
 
     def load_state(self, data: dict[str, Any]) -> None:
         self.state = DecisionState.from_dict(data.get("decision"))
         self.savings = SavingsTracker.from_dict(data.get("savings"))
+        self.prices = PriceOutlook.from_dict(data.get("prices"))
         try:
             self.standby = Standby([float(v) for v in data.get("standby") or []])
         except (TypeError, ValueError):
@@ -372,6 +390,10 @@ class Engine:
             for z in snap.zones
         }
         energy = classify(snap.energy, now, s.energy)
+        self.prices.observe(now, energy)
+        ahead = self.prices.expect(now, now + LEAD, energy, snap.energy)
+        if ahead is not None:
+            self.prices.note(now, ahead[0])
 
         fallback = {}
         for z in snap.zones:
@@ -396,6 +418,13 @@ class Engine:
             z.zone_id: comfort_band(z.zone_id, schedules.get(z.zone_id), now, s.comfort, occupied=True, arriving=False, nudges=self.nudges)[0]
             for z in snap.zones
         }
+        if energy.free:
+            self.free_ended = None
+        elif self.free_ended is None:
+            self.free_ended = now
+        elif now - self.free_ended > FREE_GAP:
+            self.free_aims.clear()  # a new free period starts afresh
+            self.twin.free_aims.clear()
         decision = decide(
             snap,
             bands,
@@ -409,10 +438,12 @@ class Engine:
             ac_rate=lambda zid, direction, temp: self.ac_rate(zid, direction, temp, snap, sun),
             home_bands=home,
             names=s.zone_names,
+            free_plan=self.free_planner(snap, schedules, self.free_aims) if energy.free else None,
+            price_plan=None if energy.free else self.price_planner(snap, schedules, energy, self.price_moves),
         )
         drift = {z.zone_id: drift_cache.get(z.zone_id) or self.predict_drift(snap, z.zone_id, sun_now=sun) for z in snap.zones}
         next_change = {z: next_schedule_change(schedules.get(z), now) for z in self.zone_ids}
-        self._account(snap, decision, drift, sun, bands, energy, future, home)
+        self._account(snap, decision, drift, sun, bands, energy, future, home, schedules)
         sample = self._sample(snap, sun, cloud_now, decision, bands)
         return CycleResult(decision, bands, drift, learned, sample, next_change)
 
@@ -432,10 +463,11 @@ class Engine:
         energy: EnergyContext,
         future: dict[str, list[tuple[datetime, ComfortBand]]],
         home: dict[str, ComfortBand],
+        schedules: dict[str, dict[str, Any] | None] | None = None,
     ) -> None:
         """Savings estimate (via the digital twin) and the 1 h prediction check."""
         kw = self._running_kw(snap)
-        twin_kw = self._twin_step(snap, sun, bands, energy, future, home)
+        twin_kw = self._twin_step(snap, sun, bands, energy, future, home, schedules)
         if twin_kw is None or kw is None or self.in_control:
             self.savings.step(snap.time, None, 0.0, None)  # not estimating right now; just move the clock
         else:
@@ -464,6 +496,7 @@ class Engine:
         energy: EnergyContext,
         future: dict[str, list[tuple[datetime, ComfortBand]]],
         home: dict[str, ComfortBand],
+        schedules: dict[str, dict[str, Any] | None] | None = None,
     ) -> dict[str, float] | None:
         """Advance the digital twin: each room as it would be if the optimiser had been in control.
 
@@ -516,7 +549,10 @@ class Engine:
             future_bands=future,
             ac_rate=lambda zid, direction, temp: self.ac_rate(zid, direction, temp, twin_snap, sun),
             home_bands=home,
+            free_plan=self.free_planner(twin_snap, schedules or {}, twin.free_aims, runs=twin.runs) if energy.free else None,
+            price_plan=None if energy.free else self.price_planner(twin_snap, schedules or {}, energy, twin.price_moves, runs=twin.runs),
         )
+
         twin.kw = self.proposed_kw(twin_snap, twin_decision, sun)
         twin.modes = {z: p.hvac_mode for z, p in twin_decision.zones.items()}
         # Dry is open-loop in the twin (its drying never lowers the real humidity it reads), so leave it out.
@@ -557,6 +593,100 @@ class Engine:
             out[z.zone_id] = changes
         return out
 
+    def free_planner(
+        self,
+        snap: Snapshot,
+        schedules: dict[str, dict[str, Any] | None],
+        last: dict[str, tuple[float | None, str | None]],
+        *,
+        runs: dict[str, Runs] | None = None,
+        free_for: timedelta = FREE_HOLD,
+    ) -> FreePlanFn:
+        """``decide``'s ``free_plan`` for this snapshot: the use of free energy ``freeplan`` picks, for zones
+        whose thermal model is confident (others get None: the simple rules). Free energy is taken to last
+        ``free_for``. ``last``: zone -> (the aim chosen last cycle, the way the head was last turned), updated. ``runs``: the heads' recent
+        running (default: the real heads')."""
+        steps: dict[str, list[Step]] = {}
+        free_steps = max(1, round(free_for / FREE_STEP))
+
+        def plan(zone_id: str, temp: float, running: str | None) -> tuple[str | None, float | None] | None:
+            models = self.models.get(zone_id)
+            if models is None or snap.outdoor_temp is None or not models.thermal.model.confident:
+                return None
+            if zone_id not in steps:
+                history = runs.get(zone_id, models.runs) if runs is not None else models.runs
+                steps[zone_id] = self._free_steps(snap, schedules, zone_id, history)
+            last_aim, last_call = last.get(zone_id, (None, None))
+            choice = plan_free(
+                models.thermal.model, temp, steps[zone_id], free_steps,
+                running=running, recover=self.settings.decision.recover, last_aim=last_aim, last_call=last_call,
+            )
+            last[zone_id] = (choice.aim, choice.call or last_call)
+            return choice.call, choice.aim
+
+        return plan
+
+    def price_planner(
+        self,
+        snap: Snapshot,
+        schedules: dict[str, dict[str, Any] | None],
+        energy: EnergyContext,
+        last: dict[str, tuple[str, float] | None],
+        *,
+        runs: dict[str, Runs] | None = None,
+    ) -> FreePlanFn | None:
+        """``decide``'s ``price_plan`` for this snapshot (see ``freeplan.plan_price``), or None when price
+        shifting is off. Zones whose model isn't confident, or with no prices to go on, are left alone.
+        ``last``: zone -> the move chosen last cycle, updated."""
+        if not self.settings.decision.price_shift:
+            return None
+        steps: dict[str, list[Step]] = {}
+        prices: list[tuple[float, float]] | None = None
+        priced = False
+
+        def plan(zone_id: str, temp: float, running: str | None) -> tuple[str | None, float | None] | None:
+            nonlocal prices, priced
+            models = self.models.get(zone_id)
+            if models is None or snap.outdoor_temp is None or not models.thermal.model.confident:
+                return None
+            if zone_id not in steps:
+                history = runs.get(zone_id, models.runs) if runs is not None else models.runs
+                steps[zone_id] = self._free_steps(snap, schedules, zone_id, history)
+            if not priced:
+                priced = True
+                expected = [self.prices.expect(snap.time, snap.time + FREE_STEP * i, energy, snap.energy) for i in range(len(steps[zone_id]))]
+                prices = None if any(e is None for e in expected) else [e for e in expected if e is not None]
+            if prices is None:
+                return None
+            choice = plan_price(
+                models.thermal.model, temp, steps[zone_id], prices,
+                kw=models.typical_kw, running=running, recover=self.settings.decision.recover,
+                overshoot=self.settings.decision.overshoot, last=last.get(zone_id),
+            )
+            last[zone_id] = (choice.call, choice.aim) if choice.call is not None and choice.aim is not None else None
+            return choice.call, choice.aim
+
+        return plan
+
+    def _free_steps(self, snap: Snapshot, schedules: dict[str, dict[str, Any] | None], zone_id: str, runs: Runs) -> list[Step]:
+        """The free energy planner's horizon for one zone: weather, bands (presence as it is, and with
+        someone home) and what the head ran before now."""
+        s = self.settings
+        others = [z.room_temp for z in snap.zones if z.zone_id != zone_id and z.room_temp is not None]
+        own = next((z.room_temp for z in snap.zones if z.zone_id == zone_id), None)
+        other = sum(others) / len(others) if others else own if own is not None else 21.0
+        hours = FREE_STEP.total_seconds() / 3600
+        out = []
+        t = snap.time
+        while t < snap.time + FREE_HORIZON:
+            t += FREE_STEP
+            outdoor, cloud = _interp_weather(snap.forecast, t, snap.outdoor_temp if snap.outdoor_temp is not None else 20.0)
+            band = comfort_band(zone_id, schedules.get(zone_id), t, s.comfort, occupied=snap.occupied, arriving=snap.arriving, nudges=self.nudges)[0]
+            home = comfort_band(zone_id, schedules.get(zone_id), t, s.comfort, occupied=True, arriving=False, nudges=self.nudges)[0]
+            heated, cooled = ran_before(runs, t)
+            out.append(Step(hours, outdoor, solar_proxy(t, s.latitude, s.longitude, cloud), other, band, home, heated, cooled))
+        return out
+
     def ac_rate(self, zone_id: str, direction: str, temp: float, snap: Snapshot, sun: float) -> float | None:
         """Expected °C/h toward the target with this head running, from the learned model."""
         learner = self.models[zone_id].thermal
@@ -581,10 +711,12 @@ class Engine:
         """What the hourly statistics are made from, one per row of the sample log's format. ``edges(zone,
         time, row)``: the edges in force for that zone then."""
         out = []
+        despike = Despike()
         for row in rows:
             snap = snapshot_from_sample(row, self.zone_ids)
             if snap is None:
                 continue
+            snap = despike.clean(snap)
             t = snap.time.timestamp()
             sun = _f(row.get("sun"))
             if sun is None:
@@ -719,6 +851,18 @@ class Engine:
         kw: dict[str, float] = {}
         modes: dict[str, str] = {}
         runs: dict[str, Runs] = {z.zone_id: list(self.models[z.zone_id].runs) for z in snap.zones}
+        free_aims = dict(self.free_aims)
+
+        def held_moves(zone_id: str, temp: float, running: str | None) -> tuple[str | None, float | None]:
+            """This cycle's price moves, held while the price stays as it is now (planning again each step is too slow)."""
+            move = self.price_moves.get(zone_id)
+            return move if move is not None else (None, None)
+
+        price_now = self.prices.expect(now, now, energy_now, snap.energy)
+
+        def same_price(t: datetime) -> bool:
+            later = self.prices.expect(now, t, energy_now, snap.energy)
+            return price_now is not None and later is not None and abs(later[0] - price_now[0]) < FLAT
 
         def thermostats(temps_now: dict[str, float]) -> None:
             """Control off or paused: each head keeps its mode and setpoint and runs until the room reaches it."""
@@ -792,6 +936,7 @@ class Engine:
                     traj = cache[zone_id]
                     return next((v for when, v in traj if when >= t + horizon), traj[-1][1] if traj else None)
 
+                free = energy_now.free and t - now <= FREE_HOLD
                 step = decide(
                     sim,
                     bands,
@@ -803,6 +948,8 @@ class Engine:
                     future_bands=self._future_bands(sim, schedules, bands),
                     ac_rate=lambda zid, direction, temp, sim=sim, sun=sun: self.ac_rate(zid, direction, temp, sim, sun),
                     home_bands=home,
+                    free_plan=self.free_planner(sim, schedules, free_aims, runs=runs, free_for=FREE_HOLD - (t - now)) if free else None,
+                    price_plan=held_moves if not free and t - now <= PRICE_HOLD and same_price(t) else None,
                 )
                 kw = self.proposed_kw(sim, step, sun)
                 modes = {z: p.hvac_mode for z, p in step.zones.items()}

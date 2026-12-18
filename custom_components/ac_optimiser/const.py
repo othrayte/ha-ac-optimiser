@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "ac_optimiser"
-VERSION = "0.6.0b2"
+VERSION = "0.6.0b3"
 
 UPDATE_INTERVAL = timedelta(minutes=5)
 FORECAST_REFRESH = timedelta(minutes=30)
@@ -26,6 +26,7 @@ CONF_AC_POWER = "ac_power"
 CONF_IMPORT_PRICE = "import_price"
 CONF_FEED_IN_PRICE = "feed_in_price"
 CONF_FEED_IN_FORECAST = "feed_in_forecast"
+CONF_IMPORT_FORECAST = "import_forecast"
 CONF_ZONES = "zones"  # pre-1.2 entries kept zones in entry.data; now one subentry each
 SUBENTRY_ZONE = "zone"
 
@@ -52,6 +53,7 @@ OPT_SOAK_SHIFT = "soak_shift"
 OPT_NUDGE_HOURS = "nudge_hours"
 OPT_AC_STANDBY_W = "ac_standby_override_w"  # unset: measured (the old "ac_standby_w" is ignored)
 OPT_MANUAL_PAUSE_H = "manual_pause_hours"
+OPT_PRICE_SHIFT = "price_shift"
 
 DEFAULT_OPTIONS = {
     OPT_IDEAL: 21.0,
@@ -65,6 +67,7 @@ DEFAULT_OPTIONS = {
     OPT_SOAK_SHIFT: 1.5,
     OPT_NUDGE_HOURS: 3.0,
     OPT_MANUAL_PAUSE_H: 2.0,
+    OPT_PRICE_SHIFT: True,
 }
 
 SERVICE_NUDGE = "nudge"

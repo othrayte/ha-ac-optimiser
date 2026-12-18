@@ -336,7 +336,16 @@ class EnergyPriceSensor(AcOptimiserEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         e = self.coordinator.data.decision.energy
-        return {"category": e.category, "free": e.free, "explanation": e.explanation, "stored_value": e.stored_value, **e.details}
+        outlook = self.coordinator.engine.prices
+        return {
+            "category": e.category,
+            "free": e.free,
+            "explanation": e.explanation,
+            "stored_value": e.stored_value,
+            **e.details,
+            "outlook_error": round(outlook.error, 4),
+            "outlook_checks": outlook.checks,
+        }
 
 
 class _ZoneSensor(AcOptimiserEntity, SensorEntity):

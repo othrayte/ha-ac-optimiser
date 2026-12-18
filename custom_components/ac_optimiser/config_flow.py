@@ -35,6 +35,7 @@ from .const import (
     CONF_FEED_IN_PRICE,
     CONF_GRID_INVERT,
     CONF_GRID_POWER,
+    CONF_IMPORT_FORECAST,
     CONF_IMPORT_PRICE,
     CONF_OUTDOOR_TEMP,
     CONF_PRESENCE,
@@ -58,6 +59,7 @@ from .const import (
     OPT_IDEAL,
     OPT_MANUAL_PAUSE_H,
     OPT_NUDGE_HOURS,
+    OPT_PRICE_SHIFT,
     OPT_RECOVER,
     OPT_SOAK_SHIFT,
     SUBENTRY_ZONE,
@@ -87,6 +89,7 @@ GLOBAL_SCHEMA = vol.Schema(
         vol.Optional(CONF_BATTERY_DISCHARGE): _entity("sensor", "power"),
         vol.Optional(CONF_AC_POWER): _entity("sensor", "power"),
         vol.Optional(CONF_IMPORT_PRICE): _entity("sensor"),
+        vol.Optional(CONF_IMPORT_FORECAST): _entity("sensor"),
         vol.Optional(CONF_FEED_IN_PRICE): _entity("sensor"),
         vol.Optional(CONF_FEED_IN_FORECAST): _entity("sensor"),
     }
@@ -243,6 +246,7 @@ class OptionsFlowHandler(OptionsFlow):
                 vol.Required(OPT_DRY_ON, default=current[OPT_DRY_ON]): _num(40, 90, 1, "%"),
                 vol.Required(OPT_DRY_OFF, default=current[OPT_DRY_OFF]): _num(30, 85, 1, "%"),
                 vol.Required(OPT_SOAK_SHIFT, default=current[OPT_SOAK_SHIFT]): _num(0, 4, 0.5, "°C"),
+                vol.Required(OPT_PRICE_SHIFT, default=current[OPT_PRICE_SHIFT]): bool,
                 vol.Required(OPT_NUDGE_HOURS, default=current[OPT_NUDGE_HOURS]): _num(0.5, 12, 0.5, "h"),
                 # Empty: measured from the AC's power while every head is off.
                 vol.Optional(OPT_AC_STANDBY_W, description={"suggested_value": current.get(OPT_AC_STANDBY_W)}): _num(0, 500, 1, "W"),

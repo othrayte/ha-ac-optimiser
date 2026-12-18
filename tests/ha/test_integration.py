@@ -300,6 +300,19 @@ async def test_control_leaves_head_alone_without_room_temperature(hass: HomeAssi
     assert "no room temperature" in notes["living_room"]
 
 
+async def test_a_wild_room_reading_is_not_acted_on(hass: HomeAssistant, world, climate_calls) -> None:
+    hass.states.async_set("sensor.lr_temp", "21.0", {"unit_of_measurement": "°C"})
+    _auto_heads(hass)
+    entry = await _setup(hass)
+    await _control(hass, True)
+    climate_calls.clear()
+    hass.states.async_set("sensor.lr_temp", "11.5", {"unit_of_measurement": "°C"})  # one wild reading
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert all(c.data["entity_id"] != "climate.living_room" for c in climate_calls), climate_calls
+    assert hass.states.get("sensor.ac_optimiser_living_room_proposed_setpoint").attributes["temperature"] == 21.0
+
+
 async def test_failed_command_does_not_break_the_update(hass: HomeAssistant, world, climate_calls) -> None:
     async def boom(call: ServiceCall) -> None:
         raise HomeAssistantError("cloud said no")
@@ -354,6 +367,17 @@ async def test_unavailable_inputs_degrade_gracefully(hass: HomeAssistant, world)
     assert hass.states.get("sensor.ac_optimiser_marginal_energy_price").attributes["category"] == "unknown"
 
 
+async def test_price_shifting_can_be_turned_off(hass: HomeAssistant, world) -> None:
+    entry = await _setup(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {**DEFAULT_OPTIONS, "price_shift": False})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data.engine.settings.decision.price_shift is False
+    attrs = hass.states.get("sensor.ac_optimiser_marginal_energy_price").attributes
+    assert attrs["outlook_error"] >= 0.05 and attrs["outlook_checks"] == 0
+
+
 async def test_learning_persists_across_reload(hass: HomeAssistant, world, hass_storage) -> None:
     entry = await _setup(hass)
     coord = entry.runtime_data
@@ -376,6 +400,7 @@ async def test_options_flow_updates_and_reloads(hass: HomeAssistant, world) -> N
     await hass.async_block_till_done()
     assert entry.options["home_tolerance"] == 1.0
     coord = entry.runtime_data
+    assert coord.engine.settings.decision.price_shift is True
     assert coord.engine.settings.comfort.home_tolerance == 1.0
     assert coord.engine.settings.comfort.away_widen == 4.0
     target = hass.states.get("sensor.ac_optimiser_bedroom_comfort_target")
@@ -391,8 +416,10 @@ async def test_setup_form_prefilled_from_energy_dashboard(hass: HomeAssistant, w
     price_entry.add_to_hass(hass)
     dev = dr.async_get(hass).async_get_or_create(config_entry_id=price_entry.entry_id, identifiers={("price_integration", "site")})
     reg = er.async_get(hass)
-    for uid, eid in (("fi", "site_feed_in_price"), ("fif", "site_feed_in_forecast"), ("gf", "site_general_forecast")):
+    hass.states.async_remove("sensor.general_price")  # so the registry gives it this id again
+    for uid, eid in (("fi", "site_feed_in_price"), ("fif", "site_feed_in_forecast"), ("gf", "site_general_forecast"), ("gp", "general_price")):
         reg.async_get_or_create("sensor", "price_integration", uid, suggested_object_id=eid, device_id=dev.id)
+    hass.states.async_set("sensor.general_price", "0.44", {"channel_type": "general"})
     hass.states.async_set("sensor.site_feed_in_price", "0.1", {"channel_type": "feedIn"})
     hass.states.async_set("sensor.site_general_forecast", "0.3", {"channel_type": "general", "forecasts": []})
     hass.states.async_set("sensor.site_feed_in_forecast", "0.1", {"channel_type": "feedIn", "forecasts": []})
@@ -433,6 +460,7 @@ async def test_setup_form_prefilled_from_energy_dashboard(hass: HomeAssistant, w
         "import_price": "sensor.general_price",
         "feed_in_price": "sensor.site_feed_in_price",
         "feed_in_forecast": "sensor.site_feed_in_forecast",
+        "import_forecast": "sensor.site_general_forecast",  # the same device, the general channel
         "battery_soc": "sensor.soc",
         "battery_discharge_power": "sensor.batt_discharge",
         "battery_charge_power": "sensor.batt_charge",

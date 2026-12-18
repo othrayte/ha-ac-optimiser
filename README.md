@@ -10,7 +10,8 @@ One brain for a multi-head split system: a single shared mode for all heads, com
 | --- | --- |
 | Two heads on one outdoor unit can't heat and cool at once | One system mode (heat / cool / dry / off). When rooms disagree, the higher weighted need wins. There is a minimum dwell time and a 5-minute reversal lockout. The other head waits, and the reason sensor says so. |
 | Less conditioning when away, but not none | Each zone's schedule band (min/max) is widened by `away_widen` on each side while nobody is home. An "arriving soon" entity, for example `timer.precondition_house`, restores the full band. |
-| Use solar that would otherwise be curtailed | Every kWh is priced at its opportunity cost: import price, feed-in forgone, value of stored battery energy, or ~0 when the battery is full and export isn't wanted. On free energy, the optimiser pre-cools or pre-heats toward the useful side of the band when the forecast says it will help. It also does so when the room is already warmer than the home band's cooling aim, or colder than its heating aim. |
+| Use solar that would otherwise be curtailed | Every kWh is priced at its opportunity cost: import price, feed-in forgone, value of stored battery energy, or ~0 when the battery is full and export isn't wanted. Free energy is always used; the question is which way and how far. Once a room's thermal model is confident, the optimiser tries every aim across the band in force, and doing nothing. It simulates the next 24 hours of each (weather, sun and schedule), and picks the one that keeps the room nearest its at-home band for longest. While away it may take the room into the away band, on the side that is cheaper to recover from if someone comes home: below the home band before a hot evening, above it before a cold night. With someone home it stays inside the band. Until the model is confident, simpler rules apply: cool a room warmer than the home band's cooling aim, heat one colder than its heating aim, otherwise pre-cool or pre-heat when the forecast says it will help. |
+| Power costs more at some times than others | When energy isn't free, the optimiser looks for a cheaper time to heat or cool: run further now while power is cheap (pre-cool, pre-heat), or stop sooner while it is dear. Each option is simulated over the next 24 hours and costed with a price outlook: the retailer's import and feed-in forecasts, weighted by how often the house imports, exports or runs on the battery at each hour (learned, and started from the sample log). A move is only made if it still saves at least 2c when the room drifts warmer or cooler than the model says, by the model's typical error, and the prices are off by their spread the way that hurts it most. It stays inside the band in force, and assumes presence stays as it is, so it doesn't pre-cool for an arrival it can't see coming. Turn it off with the *price shift* option. |
 | The head's sensor isn't the room | Per head, it learns where the room settles relative to the setpoint (per mode) and sends a compensated setpoint. It also learns how the head's own reading tracks the room, for diagnostics and as a fallback when the room sensor drops out. |
 | Pre-heat, pre-cool, hold off, dry | Pre-conditions ahead of a band change, such as a warm 6am wake-up block, using the learned heating or cooling rate. It skips that if the room will drift there by itself. Once pre-conditioning starts, it carries on until the band change, with heating or cooling starting at the next block's edge. When the room would need the AC again within 45 minutes, the head stays on at its aim and holds the room itself, instead of stopping and starting again. It holds off when a room is only just outside its band and the model says it will recover. Auto-dry runs when humidity is high and no heating or cooling is needed. |
 | Get better over time | A grey-box thermal model per room (outdoor, sun, other room, whether the head is heating or cooling now and in the half hour before, bias) is fitted online by recursive least squares, with a forgetting factor and physical bounds. |
@@ -22,7 +23,7 @@ On the "AC Optimiser" device:
 
 - `sensor.ac_optimiser_decision`: a one-line headline, such as "Cooling Bedroom to 19° and Living Room to 22°". Attributes hold the mode, the reasons, the per-zone plan (temperature, band, target, what each zone wants, proposed mode and setpoint, notes), the energy context, the actual head state, and whether the proposal agrees with it. `card_point` is what the status cards draw for this cycle; HA records it, and the cards' larger view reads it back for older times.
 - `sensor.ac_optimiser_proposed_mode`: `off` / `heat` / `cool` / `dry`.
-- `sensor.ac_optimiser_marginal_energy_price`: $/kWh for the next kWh of AC, plus a category and an explanation.
+- `sensor.ac_optimiser_marginal_energy_price`: $/kWh for the next kWh of AC, plus a category and an explanation. `outlook_error` is the price outlook's typical error two hours ahead ($/kWh, 5c assumed until it has checked itself 24 times), and `outlook_checks` how many times it has.
 - Per zone, on its own device (e.g. "AC Optimiser Bedroom"):
   - `…_proposed_setpoint`
   - `…_comfort_target`: band, nudges and next schedule change
@@ -138,7 +139,7 @@ hours_ahead: 6                         # hours after now (1 to 6)
 ```
 
 - **Header:** the system's mode now, a pill for each room it is for (faded for a room that is waiting), the energy source, and a chip for Active control: *Active*, *Observing* (Active control off) or *Paused* (after a manual change).
-- **AC row:** one block per mode, in HA's climate colours. Free energy is green with a lightning icon, pre-conditioning for a schedule change is purple with a clock, and holding off (the room is expected to return to its band without AC) is grey. Hatching marks times Active control was off. Blocks after "now" are the prediction, drawn faded.
+- **AC row:** one block per mode, in HA's climate colours. Free energy is green with a lightning icon, pre-conditioning for a schedule change is purple with a clock, heating or cooling moved to a cheaper time is teal with a dollar sign, and holding off (the room is expected to return to its band without AC) is grey. Hatching marks times Active control was off. Blocks after "now" are the prediction, drawn faded.
 - **A row per room:** when the room needed heating, cooling or drying. Faded where it wasn't served (waiting for the other mode, the reversal lockout, or Active control off). Diamonds mark schedule changes ahead.
 - **Energy row:** green while energy is free (solar curtailed, or a feed-in price at or below zero), which is the only energy state that changes a decision. Blue while solar is exported or the battery charges. Grey while importing from the grid or the battery supplies the house. No block while balanced (nothing flowing to or from the grid or the battery) or when there is no data.
 
@@ -167,6 +168,7 @@ With `show_controls: true`, a cooler (−) and a warmer (+) button go either sid
 - **Tinted, with an icon:** something tightened the band. A thin dashed line marks where the edge would be from the schedule and presence alone, including its steps at schedule changes. The tint shows while that mode runs; the icon stays.
   - Lightning: free energy.
   - Clock: pre-conditioning for the next schedule block.
+  - Dollar: heating or cooling sooner while power is cheaper than later.
   - Arrow: a nudge.
   - House: arriving soon.
   - Thermostat: a manual change, which pauses control. The other side is drawn dashed.
@@ -297,6 +299,7 @@ Check them, then fill in the rest. A field is left empty when the Energy dashboa
 | **AC power sensor** | Power of the whole split system, outdoor unit included, e.g. a clamp meter on the AC circuit. | Whether a head is actually running, which drives most of the learning (the thermal model and the setpoint correction), and the power it draws (for the savings estimate). | The thermal model only learns while all heads are off. The setpoint correction never learns. Pre-heat timing uses a default rate. |
 | **Import (general) price** | Your current import price in $/kWh, e.g. Amber's *General Price*. | The price of a kWh when importing. | Shown as unknown. |
 | **Feed-in price** | Your current feed-in price in $/kWh, **positive when you are paid**, e.g. Amber's *Feed In Price*. | What exporting a kWh earns instead. A price at or below zero means energy is free to use. | It can't recognise free energy from prices. |
+| **Import price forecast** | A sensor with a `forecasts` attribute listing `start_time` and `per_kwh`, e.g. Amber's *General Forecast*. Suggested from the Energy dashboard when it is on the same device as the import price. | Prices the hours ahead that the house is likely to import in, for price shifting. | The current import price is assumed for every hour ahead. |
 | **Feed-in price forecast** | A sensor with a `forecasts` attribute listing `start_time` and `per_kwh`, e.g. Amber's *Feed In Forecast*. | Values stored battery energy at the best feed-in price in the next 12 h, less 10% round-trip losses. | A flat 15c/kWh is assumed. |
 
 ### Each zone (one per AC head)
@@ -311,7 +314,7 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 | --- | --- | --- |
 | **Zone name** | A short room name, e.g. *Living Room*. | Becomes the zone id (`living_room`) used in entity names and in the `ac_optimiser.nudge` action. |
 | **AC head** *(required)* | The `climate` entity for this head. | Each head can be in only one zone. |
-| **Room temperature sensor** *(required)* | A sensor **in the room**, not the head's own reading. | The control temperature. If it goes unavailable, the zone is skipped. A head-reading fallback is only used once it has proven accurate, and it rarely does. |
+| **Room temperature sensor** *(required)* | A sensor **in the room**, not the head's own reading. | The control temperature. A reading more than 3° from the last one is set aside, and the last one used instead, until a later report agrees with it. One wild reading isn't acted on or learned from. If it goes unavailable, the zone is skipped. A head-reading fallback is only used once it has proven accurate, and it rarely does. |
 | **Room humidity sensor** | Humidity sensor in the room. | Needed for auto-dry (dries above *dry on*, stops at *dry off*, only when someone is home). |
 | **Comfort schedule** | The schedule helper for this room (see *Before you start*). | Without one, the default band from the options is used all day. |
 | **Priority weight** | 1.0 by default. Raise it for the room that should win, e.g. 1.5 for a bedroom. | When one room needs heat and another needs cooling, the outdoor unit can only do one. Each room's need is multiplied by its weight, and the bigger total wins. |
@@ -326,7 +329,8 @@ A suggestion is left blank if more than one sensor or schedule fits. Assigning y
 | Home tolerance | 0 (off) | 0 uses the schedule band as is. Set e.g. 1° to hold *preferred ± 1°* inside the schedule band while home. That is tighter comfort, but it also overrides wide overnight blocks. |
 | Recover | 1° | After a room leaves its band, heat or cool this far back inside before stopping (capped at half the band width). Bigger means fewer, longer runs. |
 | Dry on / off | 65% / 58% | Humidity hysteresis for auto-dry. |
-| Soak shift | 1.5° | On free energy, how much further toward the cool (or warm) side of the band to pre-condition. |
+| Soak shift | 1.5° | On free energy, before the room's thermal model is confident: how much further toward the cool (or warm) side of the band to pre-condition. |
+| Price shift | on | Heat or cool at cheaper times when the price outlook clearly makes it worth it (see [What it does](#what-it-does)). Off leaves the usual control alone whenever energy isn't free. |
 | Nudge duration | 3 h | Default length of the warmer/cooler buttons and of the nudge action when no duration is given. |
 | AC standby power | measured | What the AC draws with every head off. A head counts as running when the AC draws more than 50 W above it. Left empty, it is measured while every head is off; the model report's AC strength card shows the value. Set it only if that value is wrong. |
 | Pause after someone changes a head by hand | 2 h | How long Active control backs off after a mode or setpoint change it didn't make. |

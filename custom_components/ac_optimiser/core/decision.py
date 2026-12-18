@@ -13,8 +13,9 @@ that don't need a full forecast/price planner:
 * auto-dry when it's humid and no heating/cooling is needed;
 * pre-heat / pre-cool ahead of a schedule change (e.g. a warm 6am wake-up block)
   using the learned heating/cooling rate;
-* "soak" free energy (curtailed solar / negative feed-in) by pre-cooling or
-  pre-heating within the band when the forecast says it'll be useful;
+* use free energy (curtailed solar / negative feed-in) to keep a room near its
+  at-home band for longest: toward the aim ``freeplan`` picks with the room's
+  thermal model, or by simpler rules until the model is confident;
 * hold off when a room is only just outside its band and the learned model says
   it will drift back by itself soon.
 """
@@ -55,6 +56,7 @@ class DecisionSettings:
     keep_window: timedelta = timedelta(minutes=45)
     keep_trim_gain: float = 0.7  # setpoint correction per °C the room is off its aim while kept running
     keep_trim_max: float = 1.5
+    price_shift: bool = True  # heat or cool at cheaper times when that clearly saves (see ``freeplan.plan_price``)
     weights: dict[str, float] = field(default_factory=dict)
 
 
@@ -177,6 +179,7 @@ class Decision:
 DriftFn = Callable[[str, timedelta], float | None]
 RateFn = Callable[[str, str, float], float | None]  # (zone, "heat"/"cool", temp) -> °C/h magnitude when running
 FutureBands = dict[str, list[tuple[datetime, ComfortBand]]]
+FreePlanFn = Callable[[str, float, str | None], tuple[str | None, float | None] | None]  # (zone, temp, running) -> (call, aim)
 
 
 def soak_direction(forecast: list[WeatherPoint], now: datetime, band: ComfortBand, s: DecisionSettings) -> str | None:
@@ -225,15 +228,22 @@ def decide(
     ac_rate: RateFn | None = None,
     home_bands: dict[str, ComfortBand] | None = None,
     names: dict[str, str] | None = None,
+    free_plan: FreePlanFn | None = None,
+    price_plan: FreePlanFn | None = None,
 ) -> Decision:
     """``home_bands``: the band each zone would have if someone were home. Free energy is
     used toward these even when away, so the house is comfortable on return at no cost.
-    ``names``: zone_id -> display name for the headline (defaults to the zone_id)."""
+    ``names``: zone_id -> display name for the headline (defaults to the zone_id).
+    ``free_plan(zone_id, temp, running call)``: while energy is free, (call, aim) for the zone, or
+    None to fall back to the simple rules (see ``freeplan``).
+    ``price_plan(zone_id, temp, running call)``: while energy isn't free, (call, aim) to heat or cool
+    at a cheaper time, or (None, None) to leave the usual control alone."""
     now = snap.time
     s = settings
     reasons: list[str] = []
     plans: dict[str, ZonePlan] = {}
     soak_used: set[str] = set()
+    shifted: set[str] = set()
 
     for zone in snap.zones:
         zid = zone.zone_id
@@ -248,21 +258,41 @@ def decide(
         th = thresholds(band, s)
         plan.start_low, plan.start_high = th.heat_start, th.cool_start
 
-        # Free energy: tighten toward the useful side of the (home) band if it will pay off: the forecast
-        # says so, or the room is already past where heating or cooling would aim with someone home.
+        # Free energy: toward the aim the room's model picks (``free_plan``). Until the model is confident,
+        # simple rules: tighten toward the useful side of the (home) band if it will pay off: the room is
+        # already past where heating or cooling would aim with someone home, or the forecast says so.
+        # The room comes first (past the aim by 0.2° to start, then on to the aim), but against the
+        # forecast only once it is outside the home band: a room at 22.5° keeps its warmth for a cold
+        # night, while one at 24.5° is cooled however cold the night will be.
         hb = (home_bands or {}).get(zid, band)
+        prev = state.calls.get(zid)
         soak = None
-        if energy.free:
-            hth = thresholds(hb, s)
-            soak = soak_direction(snap.forecast, now, hb, s)
+        chosen = free_plan(zid, temp, prev) if energy.free and free_plan is not None else None
+        if chosen is not None:
+            soak, aim = chosen
+            if soak == "cool" and aim is not None:
+                th.cool_aim = min(th.cool_aim, aim)
+            elif soak == "heat" and aim is not None:
+                th.heat_aim = max(th.heat_aim, aim)
+            else:
+                soak = None
             if soak == "cool":
-                th.cool_aim = max(hb.low + 0.5, hth.cool_aim - s.soak_shift)
+                th.cool_start = min(th.cool_start, th.cool_aim + 0.3)
             elif soak == "heat":
-                th.heat_aim = min(hb.high - 0.5, hth.heat_aim + s.soak_shift)
-            elif temp > hth.cool_aim + 0.2:
+                th.heat_start = max(th.heat_start, th.heat_aim - 0.3)
+        elif energy.free:
+            hth = thresholds(hb, s)
+            ahead = soak_direction(snap.forecast, now, hb, s)
+            if (prev == "cool" and temp > hth.cool_aim) or (temp > hth.cool_aim + 0.2 and (ahead != "heat" or temp > hb.high)):
                 soak, th.cool_aim = "cool", min(th.cool_aim, hth.cool_aim)
-            elif temp < hth.heat_aim - 0.2:
+            elif (prev == "heat" and temp < hth.heat_aim) or (temp < hth.heat_aim - 0.2 and (ahead != "cool" or temp < hb.low)):
                 soak, th.heat_aim = "heat", max(th.heat_aim, hth.heat_aim)
+            else:
+                soak = ahead
+            if soak == "cool" and ahead == "cool":
+                th.cool_aim = max(hb.low + 0.5, hth.cool_aim - s.soak_shift)
+            elif soak == "heat" and ahead == "heat":
+                th.heat_aim = min(hb.high - 0.5, hth.heat_aim + s.soak_shift)
             if soak == "cool":
                 th.cool_start = min(th.cool_start, th.cool_aim + 0.3)
             elif soak == "heat":
@@ -270,7 +300,27 @@ def decide(
         if (th.heat_start, th.cool_start) != (plan.start_low, plan.start_high):
             plan.start_low, plan.start_high, plan.act = th.heat_start, th.cool_start, "free"
 
-        prev = state.calls.get(zid)
+        # Not free: heat or cool further while power is cheaper than later (pre-cool, pre-heat), or stop
+        # sooner while it is dearer, toward the aim the room's model says clearly saves.
+        shift = price_plan(zid, temp, prev) if not energy.free and price_plan is not None else None
+        early = False
+        if shift is not None and shift[0] in ("heat", "cool") and shift[1] is not None:
+            side, toward = shift
+            early = toward < th.cool_aim if side == "cool" else toward > th.heat_aim
+        if shift is not None and shift[1] is not None and (early or prev == shift[0]):  # stopping sooner only matters to a running head
+            side, toward = shift
+            if side == "cool":
+                if early:
+                    th.cool_start = min(th.cool_start, toward + 0.3)
+                th.cool_aim = toward
+            else:
+                if early:
+                    th.heat_start = max(th.heat_start, toward - 0.3)
+                th.heat_aim = toward
+            plan.start_low, plan.start_high, plan.act = th.heat_start, th.cool_start, "price"
+        else:
+            shift = None
+
         latch = _held_precondition(state, zid, now, temp, economy, th, (future_bands or {}).get(zid, []))
         if latch:
             # Pre-conditioning moves the band until the change it is for: the near edge to the next band's,
@@ -292,6 +342,12 @@ def decide(
         if soak and plan.call == soak and not latch:
             soak_used.add(soak)
             plan.notes.append(f"free energy: pre-{soak}ing toward {plan.target:.1f}°")
+        if shift and not latch and (plan.call == shift[0] or not early):
+            shifted.add(zid)
+            if early:
+                plan.notes.append(f"cheaper now than later: pre-{shift[0]}ing toward {shift[1]:.1f}°")
+            else:
+                plan.notes.append(f"dearer now than later: {shift[0]}ing only to {shift[1]:.1f}°")
 
         # Pre-condition for an upcoming band (schedule change) if we'd otherwise be late. Takes over from drying.
         if not latch and plan.call in (None, "dry") and not economy and future_bands and ac_rate:
@@ -370,6 +426,9 @@ def decide(
     else:
         mode = Mode.OFF
 
+    if shifted:
+        cheaper = any(n.startswith("cheaper now") for z in shifted for n in plans[z].notes)
+        reasons.append(f"power is {'cheaper' if cheaper else 'dearer'} now than expected later ({energy.explanation})")
     if energy.free and soak_used:
         reasons.append(f"energy is free ({energy.explanation}); using it to pre-{'/'.join(sorted(soak_used))}")
     elif energy.free:
@@ -635,6 +694,8 @@ def _headline(plans: dict[str, ZonePlan], names: dict[str, str]) -> str:
     text = _join(phrases) if all(len(i) == 1 for i in groups.values()) else "; ".join(phrases)
     if any(n.startswith("free energy") for p in active for n in p.notes):
         text += " on free energy"
+    elif any(n.startswith("cheaper now") for p in active for n in p.notes):
+        text += " while power is cheaper"
     text = text[0].upper() + text[1:]
     if waits:
         text += ". " + _join(waits)

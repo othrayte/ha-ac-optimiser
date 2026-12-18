@@ -20,6 +20,7 @@ from .const import (
     CONF_FEED_IN_PRICE,
     CONF_GRID_INVERT,
     CONF_GRID_POWER,
+    CONF_IMPORT_FORECAST,
     CONF_IMPORT_PRICE,
     CONF_OUTDOOR_TEMP,
     CONF_PV_POWER,
@@ -118,11 +119,13 @@ def read_zone(hass: HomeAssistant, zone: dict[str, Any]) -> ZoneReading:
             max_temp=attr_num(a.get("max_temp")) or 30.0,
             step=attr_num(a.get("target_temp_step")) or 1.0,
         )
+    room = _state(hass, zone.get(CONF_ROOM_TEMP))
     return ZoneReading(
         zone_id=zone[CONF_ZONE_ID],
         room_temp=num(hass, zone.get(CONF_ROOM_TEMP)),
         room_humidity=num(hass, zone.get(CONF_ROOM_HUMIDITY)),
         head=head,
+        room_temp_at=None if room is None else getattr(room, "last_reported", None) or room.last_updated,
     )
 
 
@@ -144,6 +147,7 @@ def read_energy(hass: HomeAssistant, cfg: dict[str, Any]) -> EnergyReading:
         import_price=num(hass, cfg.get(CONF_IMPORT_PRICE)),
         feed_in_price=num(hass, cfg.get(CONF_FEED_IN_PRICE)),
         feed_in_forecast=_price_forecast(hass, cfg.get(CONF_FEED_IN_FORECAST)),
+        import_forecast=_price_forecast(hass, cfg.get(CONF_IMPORT_FORECAST)),
     )
 
 

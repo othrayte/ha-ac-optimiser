@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta, timezone
 
 import pytest
 
 from custom_components.ac_optimiser.core.comfort import ComfortSettings, Nudge, comfort_band, next_schedule_change
 from custom_components.ac_optimiser.core.decision import DecisionSettings, DecisionState, ZonePlan, _headline, decide
+from custom_components.ac_optimiser.core.despike import Despike
 from custom_components.ac_optimiser.core.energy import EnergySettings, classify
 from custom_components.ac_optimiser.core.engine import Engine, EngineSettings
 from custom_components.ac_optimiser.core.heads import LagModel, SetpointLearner
@@ -654,6 +656,42 @@ def test_free_energy_cools_a_room_already_warmer_than_the_home_band_aims():
     assert d.zones["bed"].hvac_mode == "off"
 
 
+def _away_on_free_energy(temps, forecast, state=None, minutes=0):
+    away = snap(at(14) + timedelta(minutes=minutes), [zone(z, t) for z, t in temps.items()], forecast=forecast,
+                energy=EnergyReading(grid_power=-20, battery_soc=100, feed_in_price=-0.06, import_price=0.05), occupied=False)
+    home = {z.zone_id: comfort_band(z.zone_id, SCHEDULE, away.time, ComfortSettings(ideal=21), occupied=True, arriving=False, nudges=[])[0]
+            for z in away.zones}
+    return decide(away, bands_for(away), classify(away.energy, away.time), {z: SetpointLearner() for z in temps},
+                  state or DecisionState(), DecisionSettings(), home_bands=home)
+
+
+COLD_NIGHT = [WeatherPoint(at(14) + timedelta(hours=h), 22 - 1.5 * h) for h in range(8)]
+HOT_DAY = [WeatherPoint(at(14) + timedelta(hours=h), 24 + 1.5 * h) for h in range(8)]
+
+
+def test_free_energy_cools_a_room_above_the_home_band_even_with_a_cold_night_ahead():
+    # The forecast alone says pre-heat; the room, above the home band (19-23), says cool. The room wins.
+    d = _away_on_free_energy({"lr": 24.3, "bed": 22.0}, COLD_NIGHT)
+    lr = d.zones["lr"]
+    assert d.mode == Mode.COOL and d.soak == "cool"
+    assert lr.hvac_mode == "cool" and lr.target == pytest.approx(22) and lr.start_low == 16 and lr.start_high < 23
+    assert d.zones["bed"].hvac_mode == "off"  # inside the home band: it keeps its warmth for the night
+    # A room inside the home band still pre-heats for the cold night, and one at 22.5 isn't cooled.
+    d = _away_on_free_energy({"lr": 21.0, "bed": 22.5}, COLD_NIGHT)
+    assert d.mode == Mode.HEAT and d.zones["lr"].hvac_mode == "heat" and d.zones["lr"].start_low > 21
+    assert d.zones["bed"].hvac_mode == "off" and d.zones["bed"].start_high == 26
+    # Likewise a room at 19.5 isn't heated before a hot day.
+    d = _away_on_free_energy({"lr": 19.5, "bed": 22.0}, HOT_DAY)
+    assert d.zones["lr"].hvac_mode != "heat"
+
+
+def test_free_energy_cooling_against_the_forecast_carries_on_to_the_aim():
+    state = DecisionState()
+    calls = [_away_on_free_energy({"lr": t}, COLD_NIGHT, state, minutes=5 * i).zones["lr"].hvac_mode
+             for i, t in enumerate([24.3, 23.5, 22.5, 22.1, 21.9, 22.1])]
+    assert calls == ["cool", "cool", "cool", "cool", "off", "off"]
+
+
 def test_setpoint_learner_ignores_a_head_that_cannot_reach_its_setpoint():
     hot, pinned, ok = SetpointLearner(), SetpointLearner(), SetpointLearner()
     for i in range(40):
@@ -825,3 +863,25 @@ def test_cycles_count_a_head_as_running_only_while_the_ac_draws_power():
     assert [c.zones["lr"].running for c in cycles] == ["heat", None, "dry", None]  # heat at 4 W: the head is idle
     assert cycles[0].zones["lr"].heat_edge == 18.0 and cycles[0].zones["bed"].cool_edge is None
     assert cycles[0].zones["lr"].temp == 20.0 and cycles[0].outdoor is not None and cycles[0].sun is not None
+
+
+def test_a_room_reading_that_jumps_too_far_is_set_aside_until_a_later_report_agrees():
+    d = Despike()
+    t0 = at(15)
+
+    def read(minutes, temp, reported=None):
+        now = t0 + timedelta(minutes=minutes)
+        z = replace(zone("lr", temp), room_temp_at=None if reported is None else t0 + timedelta(minutes=reported))
+        return d.clean(snap(now, [z])).zones[0].room_temp
+
+    assert read(0, 24.2) == 24.2
+    assert read(5, 11.5) == 24.2 and d.left_out == {"lr": 11.5}  # one wild reading: the last is kept
+    assert read(10, 24.3) == 24.3 and d.left_out == {}
+    assert read(15, 19.0) == 24.3  # a real step: used once a later report says the same
+    assert read(20, 19.2) == 19.2
+    assert read(25, None) is None
+    assert read(50, 12.0) == 12.0  # nothing used for 25 minutes: any reading is used
+    # A cycle run early (a presence change) reads the same report again: that confirms nothing.
+    assert read(55, 20.0, reported=54) == 12.0
+    assert read(56, 20.0, reported=54) == 12.0
+    assert read(60, 20.1, reported=59) == 20.1

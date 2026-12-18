@@ -48,6 +48,7 @@ class ZoneReading:
     room_temp: float | None
     room_humidity: float | None
     head: HeadState
+    room_temp_at: datetime | None = None  # when the room sensor last reported; None: unknown
 
 
 @dataclass(slots=True)
